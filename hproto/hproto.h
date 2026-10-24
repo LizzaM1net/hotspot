@@ -19,6 +19,8 @@ typedef uint64_t h_offset_t;
 template <typename T>
 struct hproto_traits {};
 
+// arithmetic
+
 template <typename T>
     requires std::is_arithmetic_v<T>
 struct hproto_traits<T> {
@@ -38,162 +40,62 @@ struct hproto_traits<T> {
     }
 };
 
-struct AnyType {
+// aggregate struct
+
+struct any_t {
     template <typename T> operator T();
 };
+
+template <typename T>
+constexpr auto as_tuple(T &object) {
+    using U = std::remove_cvref_t<T>;
+
+    if constexpr (requires { U{any_t{}, any_t{}, any_t{}, any_t{}, any_t{}}; }) {
+        static_assert(false, "hproto reflection: Type contains too many fields");
+    } else if constexpr (requires { U{any_t{}, any_t{}, any_t{}, any_t{}}; }) {
+        auto &&[a, b, c, d] = object;
+        return std::tie(a, b, c, d);
+    } else if constexpr (requires { U{any_t{}, any_t{}, any_t{}}; }) {
+        auto &&[a, b, c] = object;
+        return std::tie(a, b, c);
+    } else if constexpr (requires { U{any_t{}, any_t{}}; }) {
+        auto &&[a, b] = object;
+        return std::tie(a, b);
+    } else if constexpr (requires { U{any_t{}}; }) {
+        auto &&[a] = object;
+        return std::tie(a);
+    } else {
+        return std::tuple<>{};
+    }
+}
 
 template <typename T>
     requires std::is_aggregate_v<T>
 struct hproto_traits<T> {
     static constexpr size_t size() {
-        using Decayed = std::decay_t<T>;
+        using fields_tuple = decltype(as_tuple(std::declval<T &>()));
 
-        if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            static_assert(false, "hproto_write: Type contains too many fields");
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b, c, d] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>,
-                    std::type_identity<decltype(c)>,
-                    std::type_identity<decltype(d)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return hproto_traits<typename std::tuple_element_t<0, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<1, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<2, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<3, Fields>::type>::size();
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b, c] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>,
-                    std::type_identity<decltype(c)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return hproto_traits<typename std::tuple_element_t<0, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<1, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<2, Fields>::type>::size();
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return hproto_traits<typename std::tuple_element_t<0, Fields>::type>::size()
-                 + hproto_traits<typename std::tuple_element_t<1, Fields>::type>::size();
-        } else if constexpr (requires { Decayed{AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return hproto_traits<typename std::tuple_element_t<0, Fields>::type>::size();
-        }
-        return 0;
+        return []<typename... Fs>(std::type_identity<std::tuple<Fs...>>) {
+            return (size_t{0} + ... + hproto_traits<std::remove_cvref_t<Fs>>::size());
+        }(std::type_identity<fields_tuple>{});
     }
 
     static void write_impl(const T &obj, char **data) {
-        using Decayed = std::decay_t<T>;
-
-        if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            static_assert(false, "hproto_write: Type contains too many fields");
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            auto &&[a, b, c, d] = obj;
-            hproto_traits<std::remove_cvref_t<decltype(a)>>::write_impl(a, data);
-            hproto_traits<std::remove_cvref_t<decltype(b)>>::write_impl(b, data);
-            hproto_traits<std::remove_cvref_t<decltype(c)>>::write_impl(c, data);
-            hproto_traits<std::remove_cvref_t<decltype(d)>>::write_impl(d, data);
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}}; }) {
-            auto &&[a, b, c] = obj;
-            hproto_traits<std::remove_cvref_t<decltype(a)>>::write_impl(a, data);
-            hproto_traits<std::remove_cvref_t<decltype(b)>>::write_impl(b, data);
-            hproto_traits<std::remove_cvref_t<decltype(c)>>::write_impl(c, data);
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}}; }) {
-            auto &&[a, b] = obj;
-            hproto_traits<std::remove_cvref_t<decltype(a)>>::write_impl(a, data);
-            hproto_traits<std::remove_cvref_t<decltype(b)>>::write_impl(b, data);
-        } else if constexpr (requires { Decayed{AnyType{}}; }) {
-            auto &&[a] = obj;
-            hproto_traits<std::remove_cvref_t<decltype(a)>>::write_impl(a, data);
-        }
+        std::apply([&](const auto &...fields) {
+            (hproto_traits<std::remove_cvref_t<decltype(fields)>>::write_impl(fields, data), ...);
+        }, as_tuple(obj));
     }
 
     static T read_impl(const char **data) {
-        using Decayed = std::decay_t<T>;
+        using fields_tuple = decltype(as_tuple(std::declval<T &>()));
 
-        if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            static_assert(false, "hproto_write: Type contains too many fields");
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b, c, d] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>,
-                    std::type_identity<decltype(c)>,
-                    std::type_identity<decltype(d)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return {hproto_traits<typename std::tuple_element_t<0, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<1, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<2, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<3, Fields>::type>::read_impl(data)};
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b, c] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>,
-                    std::type_identity<decltype(c)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return {hproto_traits<typename std::tuple_element_t<0, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<1, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<2, Fields>::type>::read_impl(data)};
-        } else if constexpr (requires { Decayed{AnyType{}, AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a, b] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>,
-                    std::type_identity<decltype(b)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return {hproto_traits<typename std::tuple_element_t<0, Fields>::type>::read_impl(data),
-                    hproto_traits<typename std::tuple_element_t<1, Fields>::type>::read_impl(data)};
-        } else if constexpr (requires { Decayed{AnyType{}}; }) {
-            using Fields = decltype([](Decayed& object) {
-                auto&& [a] = object;
-
-                return std::tuple<
-                    std::type_identity<decltype(a)>
-                >{};
-            }(std::declval<Decayed&>()));
-
-            return {hproto_traits<typename std::tuple_element_t<0, Fields>::type>::read_impl(data)};
-        } else {
-            return {};
-        }
+        return [data]<typename... Fs>(std::type_identity<std::tuple<Fs...>>) {
+            return T{hproto_traits<std::remove_cvref_t<Fs>>::read_impl(data)...};
+        }(std::type_identity<fields_tuple>{});
     }
 };
+
+// std::variant
 
 template <typename T, typename... Ts>
 bool hproto_try_variant_type(const char **data, hproto_id_t id, std::variant<Ts...> &var) {
@@ -229,6 +131,8 @@ struct hproto_traits<std::variant<Ts...>> {
         return var;
     }
 };
+
+// end user functions
 
 template<typename T>
 concept hproto_serializable = requires(const T& value) {
