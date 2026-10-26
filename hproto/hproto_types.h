@@ -49,15 +49,19 @@ struct hproto_traits<HSocketAddress> {
             + hproto_traits<uint16_t>::size();
     }
 
-    static void write_impl(const HSocketAddress &obj, char **data) {
-        hproto_traits<uint32_t>::write_impl(obj.ip(), data);
-        hproto_traits<uint16_t>::write_impl(obj.port(), data);
+    static size_t dyn_size(const HSocketAddress &) {
+        return 0;
     }
 
-    static HSocketAddress read_impl(const char **data) {
+    static void write_impl(const HSocketAddress &obj, char **data, const char *data_start, char **dyn_data) {
+        hproto_traits<uint32_t>::write_impl(obj.ip(), data, data_start, dyn_data);
+        hproto_traits<uint16_t>::write_impl(obj.port(), data, data_start, dyn_data);
+    }
+
+    static HSocketAddress read_impl(const char **data, const char *data_start) {
         return {
-            hproto_traits<uint32_t>::read_impl(data),
-            hproto_traits<uint16_t>::read_impl(data)
+            hproto_traits<uint32_t>::read_impl(data, data_start),
+            hproto_traits<uint16_t>::read_impl(data, data_start)
         };
     }
 };

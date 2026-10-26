@@ -11,9 +11,9 @@ static void send_redirect(HUdpChannel *chan, HSocketAddress peer) {
     RouterRedirectAnswer answer { peer };
     std::variant<std::monostate, RouterRedirectAnswer> v = answer;
 
-    char buf[sizeof(hproto_id_t) + sizeof(RouterRedirectAnswer)];
-    hproto_write(v, buf);
-    chan->write(buf, sizeof(buf));
+    std::vector<char> buf(hproto_size(v));
+    hproto_write(v, buf.data());
+    chan->write(buf.data(), sizeof(buf));
 }
 
 struct SessionData {
