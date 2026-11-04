@@ -6,6 +6,7 @@
 #include <map>
 #include <coroutine>
 #include <memory>
+#include <exception>
 
 #include "hproto_types.h"
 
