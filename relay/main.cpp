@@ -34,7 +34,8 @@ int main() {
         char buffer[1500];
 
         while (true) {
-            ssize_t n = co_await channel->read(buffer, sizeof(buffer));
+            co_await channel->readable();
+            ssize_t n = channel->read(buffer, sizeof(buffer));
             if (n < 0)
                 continue;
 

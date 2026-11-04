@@ -23,8 +23,12 @@ void HUdpChannel::close() {
     m_server->closeChannel(this);
 }
 
-ReadAwaitable HUdpChannel::read(char *data, size_t size) {
-    return {data, size};
+ReadAwaitable HUdpChannel::readable() {
+    return ReadAwaitable();
+}
+
+ssize_t HUdpChannel::read(char *data, size_t size) {
+    return m_server->read(data, size, peer());
 }
 
 ssize_t HUdpChannel::write(const char *data, size_t size) {
@@ -97,13 +101,14 @@ bool HUdpServer::processDatagram() {
         channel = std::make_shared<HUdpChannel>(this, sender, m_handler);
         m_chans[sender] = channel;
     }
-    ReadAwaitable *pending = channel->m_handle.promise().pending;
-    if (pending)
-        pending->readSize = recv(m_sockfd, pending->data,
-                                pending->size, 0);
-    else // Skip datagram if channel dont want to eat
-        recv(m_sockfd, dummy, sizeof(dummy), 0);
+
+    m_activeReadChannel = sender;
     channel->m_handle.resume();
+    if (m_activeReadChannel != HSocketAddress()) {
+        // handler didn't read anything. skip
+        m_activeReadChannel = sender;
+        recv(m_sockfd, dummy, sizeof(dummy), 0);
+    }
 
     if (channel->m_handle.done())
         m_chans.erase(sender);
@@ -126,6 +131,14 @@ std::shared_ptr<HUdpChannel> HUdpServer::channelToAddress(HSocketAddress address
 
 void HUdpServer::closeChannel(HUdpChannel *channel) {
     m_chans.erase(channel->peer());
+}
+
+ssize_t HUdpServer::read(char *data, size_t size, HSocketAddress addr) {
+    if (m_activeReadChannel != addr)
+        return -1;
+
+    m_activeReadChannel = HSocketAddress();
+    return recv(m_sockfd, data, size, 0);
 }
 
 ssize_t HUdpServer::write(const char *data, size_t size, HSocketAddress addr) {

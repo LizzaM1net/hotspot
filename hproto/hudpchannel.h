@@ -29,15 +29,11 @@ struct Task {
 };
 
 struct ReadAwaitable {
-    char *data = nullptr;
-    size_t size = 0;
-    ssize_t readSize = -1;
-
     bool await_ready() { return false; }
     void await_suspend(std::coroutine_handle<Task::promise_type> handle) {
         handle.promise().pending = this;
     }
-    ssize_t await_resume() { return readSize; }
+    void await_resume() { }
 };
 
 class HUdpServer;
@@ -54,7 +50,9 @@ public:
 
     void close();
 
-    ReadAwaitable read(char *data, size_t size);
+    ReadAwaitable readable();
+
+    ssize_t read(char *data, size_t size);
     ssize_t write(const char *data, size_t size);
 
     HSocketAddress peer() const;
@@ -82,10 +80,12 @@ public:
     void closeChannel(HUdpChannel *channel);
 
 private:
+    ssize_t read(char *data, size_t size, HSocketAddress addr);
     ssize_t write(const char *data, size_t size, HSocketAddress addr);
 
     bool m_valid = false;
     int m_sockfd = 0;
+    HSocketAddress m_activeReadChannel;
 
     std::function<Task(HUdpChannel *)> m_handler;
     std::map<HSocketAddress, std::shared_ptr<HUdpChannel>> m_chans;

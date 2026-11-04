@@ -6,6 +6,8 @@
 
 class HSocketAddress {
 public:
+    HSocketAddress() {}
+
     HSocketAddress(uint32_t ip, uint16_t port) {
         m_ip = ip;
         m_port = port;
@@ -38,8 +40,8 @@ public:
     bool operator==(const HSocketAddress& other) const = default;
 
 private:
-    uint32_t m_ip;
-    uint16_t m_port;
+    uint32_t m_ip = 0;
+    uint16_t m_port = 0;
 };
 
 template <>
