@@ -9,26 +9,23 @@
 #include <unistd.h>
 
 HUdpChannel::HUdpChannel(HUdpServer *server, HSocketAddress peer,
-                         const std::function<Task(HUdpChannel *)> &handler)
+                         const std::function<void(HUdpChannel *)> &handler)
     : m_peer(peer)
     , m_server(server) {
-    m_handle = handler(this).handle;
+    handler(this);
 }
 
 HUdpChannel::~HUdpChannel() {
-    m_handle.destroy();
 }
 
 void HUdpChannel::close() {
     m_server->closeChannel(this);
 }
 
-ReadAwaitable HUdpChannel::readable() {
-    return ReadAwaitable();
-}
-
-ssize_t HUdpChannel::read(char *data, size_t size) {
-    return m_server->read(data, size, peer());
+void HUdpChannel::read(char *data, size_t size, std::function<void(ssize_t)> handler) {
+    m_handler = std::move(handler);
+    m_data = data;
+    m_size = size;
 }
 
 ssize_t HUdpChannel::write(const char *data, size_t size) {
@@ -40,7 +37,7 @@ HSocketAddress HUdpChannel::peer() const {
 }
 
 HUdpServer::HUdpServer(in_addr_t addr, uint16_t port,
-           std::function<Task(HUdpChannel *)> handler) {
+           std::function<void(HUdpChannel *)> handler) {
     m_handler = handler;
 
     m_sockfd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -102,16 +99,16 @@ bool HUdpServer::processDatagram() {
         m_chans[sender] = channel;
     }
 
-    m_activeReadChannel = sender;
-    channel->m_handle.resume();
-    if (m_activeReadChannel != HSocketAddress()) {
-        // handler didn't read anything. skip
-        m_activeReadChannel = sender;
+    if (!channel->m_handler) {
+        hLog() << "Channel has no read handler, dropping datagram";
         recv(m_sockfd, dummy, sizeof(dummy), 0);
+        m_chans.erase(sender);
+        return true;
     }
 
-    if (channel->m_handle.done())
-        m_chans.erase(sender);
+    ssize_t result = recv(m_sockfd, channel->m_data, channel->m_size, 0);
+    std::function<void(ssize_t)> handler = channel->m_handler;
+    handler(result);
 
     return true;
 }
@@ -131,14 +128,6 @@ std::shared_ptr<HUdpChannel> HUdpServer::channelToAddress(HSocketAddress address
 
 void HUdpServer::closeChannel(HUdpChannel *channel) {
     m_chans.erase(channel->peer());
-}
-
-ssize_t HUdpServer::read(char *data, size_t size, HSocketAddress addr) {
-    if (m_activeReadChannel != addr)
-        return -1;
-
-    m_activeReadChannel = HSocketAddress();
-    return recv(m_sockfd, data, size, 0);
 }
 
 ssize_t HUdpServer::write(const char *data, size_t size, HSocketAddress addr) {
