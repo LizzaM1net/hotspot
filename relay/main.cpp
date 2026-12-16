@@ -13,12 +13,13 @@ static void send_redirect(HUdpChannel *chan, HSocketAddress peer) {
 
     std::vector<char> buf(hproto_size(v));
     hproto_write(v, buf.data());
-    chan->write(buf.data(), sizeof(buf));
+    chan->write(buf.data(), buf.size());
 }
 
 struct SessionData {
     HUdpChannel *channel;
     bool isAwaitingPeer = false;
+    char buffer[1500] = {};
 };
 
 int main() {
@@ -26,21 +27,20 @@ int main() {
 
     std::map<HSocketAddress, SessionData> sessions;
 
-    HUdpServer server(INADDR_ANY, 17171, [&sessions](HUdpChannel *channel) -> Task {
+    HUdpServer server(INADDR_ANY, 17171, [&sessions](HUdpChannel *channel) {
         sessions[channel->peer()] = {channel};
 
         hLog() << "Got new peer";
 
-        char buffer[1500];
+        auto &session = sessions[channel->peer()];
+        channel->read(session.buffer, sizeof(session.buffer), [channel, &sessions](ssize_t n) {
+            auto it = sessions.find(channel->peer());
+            if (it == sessions.end() || n < 0)
+                return;
 
-        while (true) {
-            co_await channel->readable();
-            ssize_t n = channel->read(buffer, sizeof(buffer));
-            if (n < 0)
-                continue;
-
-            std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(buffer);
-            if (RouterCreateWaitroomRequest* req = std::get_if<RouterCreateWaitroomRequest>(&var)) {
+            auto &session = it->second;
+            std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(session.buffer);
+            if (std::get_if<RouterCreateWaitroomRequest>(&var)) {
                 HUdpChannel *other = nullptr;
                 for (auto& [sender, candidate] : sessions) {
                     if (sender == channel->peer()
@@ -52,10 +52,11 @@ int main() {
                 }
 
                 if (!other) {
-                    sessions[channel->peer()].isAwaitingPeer = true;
-                    continue;
+                    session.isAwaitingPeer = true;
+                    return;
                 }
 
+                hLog() << "sending redirect";
                 send_redirect(other, channel->peer());
                 send_redirect(channel, other->peer());
                 sessions.erase(other->peer());
@@ -64,7 +65,7 @@ int main() {
                 channel->close();
                 hLog() << "Redirected peers to each other";
             }
-        }
+        });
     });
 
     if (!server.isValid())

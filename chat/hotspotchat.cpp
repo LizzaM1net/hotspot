@@ -13,8 +13,8 @@
 
 HotspotChat::HotspotChat(QObject *parent)
     : QObject{parent}
-    , m_server(INADDR_ANY, 0, [this](HUdpChannel *channel) -> Task {
-        return processDatagram(channel);
+    , m_server(INADDR_ANY, 0, [this](HUdpChannel *channel) {
+        processDatagram(channel);
     })
 {
     auto *notifier = new QSocketNotifier(m_server.sockfd(), QSocketNotifier::Read, this);
@@ -116,16 +116,18 @@ void HotspotChat::setConnectionState(ConnectionState newConnectionState)
     emit connectionStateChanged();
 }
 
-Task HotspotChat::processDatagram(HUdpChannel *channel) {
-    char buffer[65536];
+struct SessionDataChat {
+    char buffer[65536] = {};
+};
 
-    while (true) {
-        co_await channel->readable();
-        ssize_t n = channel->read(buffer, sizeof(buffer));
+void HotspotChat::processDatagram(HUdpChannel *channel) {
+    auto data = std::make_shared<SessionDataChat>();
+    channel->read(data->buffer, sizeof(data->buffer), [channel, data, this](ssize_t n) {
+        hLog() << "Got new data";
         if (n < 0)
-            continue;
+            return;
 
-        std::variant<std::monostate, std::string, RouterRedirectAnswer, HotspotFile, RouterGreet> var = hproto_read<decltype(var)>(buffer);
+        std::variant<std::monostate, std::string, RouterRedirectAnswer, HotspotFile, RouterGreet> var = hproto_read<decltype(var)>(data->buffer);
         if (std::string *string = std::get_if<std::string>(&var)) {
             QString text = QString::fromStdString(*string);
             m_messages.append(QVariantMap({{"from", "remote"}, {"type", "text"}, {"path", ""}, {"text", text}}));
@@ -144,7 +146,7 @@ Task HotspotChat::processDatagram(HUdpChannel *channel) {
             QString name = QString::fromStdString(file->name);
             QFile tmpFile(QStandardPaths::standardLocations(QStandardPaths::DownloadLocation).first()+"/"+name.first(name.lastIndexOf("."))+QDateTime::currentDateTime().toString("HH:mm:ss")+name.mid(name.lastIndexOf(".")));
             if (!tmpFile.open(QFile::WriteOnly))
-                continue;
+                return;
             std::vector<char> contents = file->data;
             tmpFile.write(contents.data(), contents.size());
             tmpFile.close();
@@ -155,5 +157,5 @@ Task HotspotChat::processDatagram(HUdpChannel *channel) {
         } else {
             qWarning() << "got trash";
         }
-    }
+    });
 }

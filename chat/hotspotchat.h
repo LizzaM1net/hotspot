@@ -47,7 +47,7 @@ public:
 
 private:
     void setConnectionState(ConnectionState newConnectionState);
-    Task processDatagram(HUdpChannel *channel);
+    void processDatagram(HUdpChannel *channel);
 
     HUdpServer m_server;
     std::shared_ptr<HUdpChannel> m_currentConnection;
