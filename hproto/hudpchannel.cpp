@@ -7,6 +7,7 @@
 #include <memory>
 #include <netinet/in.h>
 #include <unistd.h>
+#include <utility>
 
 HUdpChannel::HUdpChannel(HUdpServer *server, HSocketAddress peer,
                          const std::function<void(HUdpChannel *)> &handler)
@@ -23,9 +24,29 @@ void HUdpChannel::close() {
 }
 
 void HUdpChannel::read(char *data, size_t size, std::function<void(ssize_t)> handler) {
+    m_mode = Mode::Push;
     m_handler = std::move(handler);
+    m_pullHandler = nullptr;
     m_data = data;
     m_size = size;
+}
+
+void HUdpChannel::onDatagram(std::function<void()> handler) {
+    m_mode = Mode::Pull;
+    m_pullHandler = std::move(handler);
+    m_handler = nullptr;
+    m_data = nullptr;
+    m_size = 0;
+}
+
+ssize_t HUdpChannel::recv(char *data, size_t size) {
+    if (!m_server->m_pending || !(m_server->m_pendingPeer == m_peer))
+        return -2;
+
+    ssize_t n = ::recv(m_server->m_sockfd, data, size, 0);
+    if (n >= 0)
+        m_server->m_pending = false;
+    return n;
 }
 
 ssize_t HUdpChannel::write(const char *data, size_t size) {
@@ -93,22 +114,34 @@ bool HUdpServer::processDatagram() {
         return false;
     }
 
+    m_pending = true;
+    m_pendingPeer = sender;
+
     std::shared_ptr<HUdpChannel> channel = m_chans[sender];
     if (!channel) {
         channel = std::make_shared<HUdpChannel>(this, sender, m_handler);
         m_chans[sender] = channel;
     }
 
-    if (!channel->m_handler) {
-        hLog() << "Channel has no read handler, dropping datagram";
-        recv(m_sockfd, dummy, sizeof(dummy), 0);
-        m_chans.erase(sender);
-        return true;
+    if (m_pending && m_pendingPeer == channel->peer()) {
+        if (channel->m_mode == HUdpChannel::Mode::Pull && channel->m_pullHandler) {
+            std::function<void()> handler = channel->m_pullHandler;
+            handler();
+        } else if (channel->m_mode == HUdpChannel::Mode::Push && channel->m_handler) {
+            ssize_t n = ::recv(m_sockfd, channel->m_data, channel->m_size, 0);
+            m_pending = false;
+            std::function<void(ssize_t)> handler = channel->m_handler;
+            handler(n);
+        }
     }
 
-    ssize_t result = recv(m_sockfd, channel->m_data, channel->m_size, 0);
-    std::function<void(ssize_t)> handler = channel->m_handler;
-    handler(result);
+    if (m_pending && m_pendingPeer == channel->peer()) {
+        hLog() << "Dropping datagram with no consumer";
+        ::recv(m_sockfd, dummy, sizeof(dummy), 0);
+        m_pending = false;
+        if (channel->m_mode == HUdpChannel::Mode::Idle)
+            m_chans.erase(channel->peer());
+    }
 
     return true;
 }
