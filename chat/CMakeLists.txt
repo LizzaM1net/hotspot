@@ -33,6 +33,10 @@ target_link_libraries(hchat
     hproto
 )
 
+target_compile_definitions(hchat PRIVATE
+    HOTSPOT_SERVER_CERT="${CMAKE_SOURCE_DIR}/certs/server-cert.pem"
+)
+
 include(GNUInstallDirs)
 install(TARGETS hchat
     BUNDLE DESTINATION .

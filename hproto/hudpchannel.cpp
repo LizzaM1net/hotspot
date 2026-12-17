@@ -39,6 +39,10 @@ void HUdpChannel::onDatagram(std::function<void()> handler) {
     m_size = 0;
 }
 
+bool HUdpChannel::datagramPending() const {
+    return m_server->m_pending && m_server->m_pendingPeer == m_peer;
+}
+
 ssize_t HUdpChannel::recv(char *data, size_t size) {
     if (!m_server->m_pending || !(m_server->m_pendingPeer == m_peer))
         return -2;

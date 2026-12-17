@@ -57,9 +57,13 @@ HDtlsChannel::HDtlsChannel(HUdpChannel *udp, WOLFSSL_CTX *ctx)
 
 HDtlsChannel::~HDtlsChannel()
 {
-    close();
-    if (m_ssl)
+    m_state = State::Dead;
+    m_handler = nullptr;
+    m_udp = nullptr;
+    if (m_ssl) {
         wolfSSL_free(m_ssl);
+        m_ssl = nullptr;
+    }
 }
 
 void HDtlsChannel::setVerifyPeer(bool verify)
@@ -75,7 +79,8 @@ void HDtlsChannel::accept()
         return;
 
     m_state = State::Accepting;
-    m_udp->onDatagram([this]() { drive(); });
+    std::shared_ptr<HDtlsChannel> self = shared_from_this();
+    m_udp->onDatagram([self]() { self->drive(); });
 }
 
 void HDtlsChannel::connect()
@@ -84,7 +89,8 @@ void HDtlsChannel::connect()
         return;
 
     m_state = State::Connecting;
-    m_udp->onDatagram([this]() { drive(); });
+    std::shared_ptr<HDtlsChannel> self = shared_from_this();
+    m_udp->onDatagram([self]() { self->drive(); });
     drive();
 }
 

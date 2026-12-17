@@ -1,12 +1,16 @@
 #ifndef HOTSPOTCHAT_H
 #define HOTSPOTCHAT_H
 
+#include "dtlschannel.h"
 #include "hudpchannel.h"
 
 #include <QQmlEngine>
 #include <QObject>
 #include <QSocketNotifier>
+#include <map>
 #include <memory>
+
+struct WOLFSSL_CTX;
 
 class HotspotChat : public QObject
 {
@@ -46,11 +50,24 @@ public:
     ConnectionState connectionState() const;
 
 private:
-    void setConnectionState(ConnectionState newConnectionState);
-    void processDatagram(HUdpChannel *channel);
+    struct Link {
+        std::shared_ptr<HDtlsChannel> channel;
+        char buffer[65536] = {};
+    };
 
+    void setConnectionState(ConnectionState newConnectionState);
+    void onUdp(HUdpChannel *udp);
+    void handlePlaintext(HSocketAddress peer, ssize_t n);
+    bool installEphemeralCert();
+
+    WOLFSSL_CTX *m_ctx = nullptr;
     HUdpServer m_server;
-    std::shared_ptr<HUdpChannel> m_currentConnection;
+    std::map<HSocketAddress, Link> m_links;
+    std::shared_ptr<HDtlsChannel> m_currentConnection;
+    HSocketAddress m_currentPeer;
+    bool m_gotRedirect = false;
+    bool m_outboundAccept = false;
+    bool m_verifyPeer = false;
     QUrl m_url;
     QVariantList m_messages;
 
