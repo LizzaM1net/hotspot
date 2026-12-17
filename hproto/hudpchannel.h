@@ -6,25 +6,26 @@
 #include <map>
 #include <memory>
 
+#include "hchannel.h"
 #include "hproto_types.h"
 
 class HUdpServer;
 
-class HUdpChannel {
+class HUdpChannel : public HChannel {
     friend class HUdpServer;
 public:
     HUdpChannel(HUdpServer *server, HSocketAddress peer,
                 const std::function<void(HUdpChannel *)> &handler);
-    ~HUdpChannel();
+    ~HUdpChannel() override;
 
     HUdpChannel(const HUdpChannel&) = delete;
     HUdpChannel& operator=(const HUdpChannel&) = delete;
 
-    void close();
+    void close() override;
 
     // Armed until close() or the next read().
-    void read(char *data, size_t size, std::function<void(ssize_t)> handler);
-    ssize_t write(const char *data, size_t size);
+    void read(char *data, size_t size, std::function<void(ssize_t)> handler) override;
+    ssize_t write(const char *data, size_t size) override;
 
     // Armed until close() or the next onDatagram(). The datagram stays in the
     // socket until recv(). A second recv() in the same turn returns -2.
