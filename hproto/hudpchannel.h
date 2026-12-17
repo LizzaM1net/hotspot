@@ -26,10 +26,23 @@ public:
     void read(char *data, size_t size, std::function<void(ssize_t)> handler);
     ssize_t write(const char *data, size_t size);
 
+    // Armed until close() or the next onDatagram(). The datagram stays in the
+    // socket until recv(). A second recv() in the same turn returns -2.
+    void onDatagram(std::function<void()> handler);
+    ssize_t recv(char *data, size_t size);
+
     HSocketAddress peer() const;
 
 private:
+    enum class Mode {
+        Idle,
+        Push,
+        Pull,
+    };
+
+    Mode m_mode = Mode::Idle;
     std::function<void(ssize_t)> m_handler;
+    std::function<void()> m_pullHandler;
     char *m_data = nullptr;
     size_t m_size = 0;
 
@@ -57,6 +70,8 @@ private:
 
     bool m_valid = false;
     int m_sockfd = 0;
+    bool m_pending = false;
+    HSocketAddress m_pendingPeer;
 
     std::function<void(HUdpChannel *)> m_handler;
     std::map<HSocketAddress, std::shared_ptr<HUdpChannel>> m_chans;
