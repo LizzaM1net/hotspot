@@ -31,6 +31,7 @@ public:
     // socket until recv(). A second recv() in the same turn returns -2.
     void onDatagram(std::function<void()> handler);
     ssize_t recv(char *data, size_t size);
+    bool datagramPending() const;
 
     HSocketAddress peer() const;
 

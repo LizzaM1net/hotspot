@@ -4,6 +4,7 @@
 #include "hudpchannel.h"
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 struct WOLFSSL;
@@ -12,7 +13,7 @@ struct WOLFSSL_CTX;
 extern "C" int hdtls_io_recv(WOLFSSL *ssl, char *buf, int sz, void *ctx);
 extern "C" int hdtls_io_send(WOLFSSL *ssl, char *buf, int sz, void *ctx);
 
-class HDtlsChannel : public HChannel {
+class HDtlsChannel : public HChannel, public std::enable_shared_from_this<HDtlsChannel> {
     friend int hdtls_io_recv(WOLFSSL *ssl, char *buf, int sz, void *ctx);
     friend int hdtls_io_send(WOLFSSL *ssl, char *buf, int sz, void *ctx);
 public:

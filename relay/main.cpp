@@ -1,13 +1,21 @@
 #include <netinet/in.h>
 #include <unistd.h>
 
-#include "hproto.h"
+#include <wolfssl/options.h>
+#include <wolfssl/ssl.h>
+
+#include "dtlschannel.h"
 #include "hlog.h"
+#include "hproto.h"
 #include "hproto_router.h"
 #include "hproto_types.h"
 #include "hudpchannel.h"
 
-static void send_redirect(HUdpChannel *chan, HSocketAddress peer) {
+#include <map>
+#include <memory>
+#include <vector>
+
+static void send_redirect(HDtlsChannel *chan, HSocketAddress peer) {
     RouterRedirectAnswer answer { peer };
     std::variant<std::monostate, RouterRedirectAnswer> v = answer;
 
@@ -16,8 +24,8 @@ static void send_redirect(HUdpChannel *chan, HSocketAddress peer) {
     chan->write(buf.data(), buf.size());
 }
 
-struct SessionData {
-    HUdpChannel *channel;
+struct Session {
+    std::shared_ptr<HDtlsChannel> channel;
     bool isAwaitingPeer = false;
     char buffer[1500] = {};
 };
@@ -25,29 +33,55 @@ struct SessionData {
 int main() {
     hLog() << "Starting hotspot relay server";
 
-    std::map<HSocketAddress, SessionData> sessions;
+    if (wolfSSL_Init() != WOLFSSL_SUCCESS) {
+        hLog() << "wolfSSL_Init failed";
+        return 1;
+    }
 
-    HUdpServer server(INADDR_ANY, 17171, [&sessions](HUdpChannel *channel) {
-        sessions[channel->peer()] = {channel};
+    WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfDTLSv1_3_server_method());
+    if (!ctx) {
+        hLog() << "wolfSSL_CTX_new failed";
+        return 1;
+    }
+    if (wolfSSL_CTX_use_certificate_file(ctx, HOTSPOT_SERVER_CERT, WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS) {
+        hLog() << "Certificate loading failed";
+        return 1;
+    }
+    if (wolfSSL_CTX_use_PrivateKey_file(ctx, HOTSPOT_SERVER_KEY, WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS) {
+        hLog() << "Private key loading failed";
+        return 1;
+    }
 
+    std::map<HSocketAddress, Session> sessions;
+
+    HUdpServer server(INADDR_ANY, 17171, [&sessions, ctx](HUdpChannel *udp) {
+        auto dtls = std::make_shared<HDtlsChannel>(udp, ctx);
+        auto &session = sessions[udp->peer()];
+        session.channel = dtls;
         hLog() << "Got new peer";
 
-        auto &session = sessions[channel->peer()];
-        channel->read(session.buffer, sizeof(session.buffer), [channel, &sessions](ssize_t n) {
-            auto it = sessions.find(channel->peer());
-            if (it == sessions.end() || n < 0)
+        dtls->read(session.buffer, sizeof(session.buffer), [udp, &sessions](ssize_t n) {
+            auto it = sessions.find(udp->peer());
+            if (it == sessions.end())
                 return;
+
+            std::shared_ptr<HDtlsChannel> channel = it->second.channel;
+            if (n <= 0) {
+                sessions.erase(it);
+                channel->close();
+                return;
+            }
 
             auto &session = it->second;
             std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(session.buffer);
             if (std::get_if<RouterCreateWaitroomRequest>(&var)) {
-                HUdpChannel *other = nullptr;
+                std::shared_ptr<HDtlsChannel> other;
+                HSocketAddress otherPeer;
                 for (auto& [sender, candidate] : sessions) {
-                    if (sender == channel->peer()
-                        || !candidate.isAwaitingPeer)
+                    if (sender == udp->peer() || !candidate.isAwaitingPeer)
                         continue;
-
                     other = candidate.channel;
+                    otherPeer = sender;
                     break;
                 }
 
@@ -57,15 +91,16 @@ int main() {
                 }
 
                 hLog() << "sending redirect";
-                send_redirect(other, channel->peer());
-                send_redirect(channel, other->peer());
-                sessions.erase(other->peer());
-                sessions.erase(channel->peer());
+                send_redirect(other.get(), udp->peer());
+                send_redirect(channel.get(), otherPeer);
+                sessions.erase(otherPeer);
+                sessions.erase(udp->peer());
                 other->close();
                 channel->close();
                 hLog() << "Redirected peers to each other";
             }
         });
+        dtls->accept();
     });
 
     if (!server.isValid())
@@ -74,4 +109,11 @@ int main() {
     while (true)
         if (!server.processDatagram())
             break;
+
+    for (auto &entry : sessions)
+        if (entry.second.channel)
+            entry.second.channel->close();
+    sessions.clear();
+    wolfSSL_CTX_free(ctx);
+    wolfSSL_Cleanup();
 }
