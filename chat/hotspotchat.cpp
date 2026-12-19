@@ -206,11 +206,21 @@ void HotspotChat::onUdp(HUdpChannel *udp) {
     link.channel = dtls;
 
     HSocketAddress peer = udp->peer();
-    dtls->read(link.buffer, sizeof(link.buffer), [this, peer](ssize_t n) {
-        handlePlaintext(peer, n);
+    dtls->onReadable([this, peer, dtls]() {
+        for (;;) {
+            auto it = m_links.find(peer);
+            if (it == m_links.end())
+                return;
+            ssize_t n = dtls->read(it->second.buffer, sizeof(it->second.buffer));
+            if (n == -2)
+                return;
+            handlePlaintext(peer, n);
+            if (n <= 0)
+                return;
+        }
     });
 
-    if (udp->datagramPending() || m_outboundAccept) {
+    if (udp->readable() || m_outboundAccept) {
         dtls->accept();
     } else {
         if (m_verifyPeer)

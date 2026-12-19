@@ -27,7 +27,10 @@ public:
     void connect();
     void setVerifyPeer(bool verify);
 
-    void read(char *data, size_t size, std::function<void(ssize_t)> handler) override;
+    void onReadable(std::function<void()> handler) override;
+    ssize_t read(char *data, size_t size) override;
+    bool readable() const override;
+
     ssize_t write(const char *data, size_t size) override;
     void close() override;
 
@@ -40,16 +43,15 @@ private:
         Dead,
     };
 
-    void drive();
+    bool handshake();
     void flushQueued();
-    void fail(ssize_t n);
+    void notifyReadable();
 
     HUdpChannel *m_udp = nullptr;
     WOLFSSL *m_ssl = nullptr;
     State m_state = State::Idle;
+    ssize_t m_result = -2;
 
-    char *m_data = nullptr;
-    size_t m_size = 0;
-    std::function<void(ssize_t)> m_handler;
+    std::function<void()> m_onReadable;
     std::vector<std::vector<char>> m_queued;
 };

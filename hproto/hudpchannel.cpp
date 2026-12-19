@@ -23,27 +23,15 @@ void HUdpChannel::close() {
     m_server->closeChannel(this);
 }
 
-void HUdpChannel::read(char *data, size_t size, std::function<void(ssize_t)> handler) {
-    m_mode = Mode::Push;
-    m_handler = std::move(handler);
-    m_pullHandler = nullptr;
-    m_data = data;
-    m_size = size;
+void HUdpChannel::onReadable(std::function<void()> handler) {
+    m_onReadable = std::move(handler);
 }
 
-void HUdpChannel::onDatagram(std::function<void()> handler) {
-    m_mode = Mode::Pull;
-    m_pullHandler = std::move(handler);
-    m_handler = nullptr;
-    m_data = nullptr;
-    m_size = 0;
-}
-
-bool HUdpChannel::datagramPending() const {
+bool HUdpChannel::readable() const {
     return m_server->m_pending && m_server->m_pendingPeer == m_peer;
 }
 
-ssize_t HUdpChannel::recv(char *data, size_t size) {
+ssize_t HUdpChannel::read(char *data, size_t size) {
     if (!m_server->m_pending || !(m_server->m_pendingPeer == m_peer))
         return -2;
 
@@ -127,23 +115,16 @@ bool HUdpServer::processDatagram() {
         m_chans[sender] = channel;
     }
 
-    if (m_pending && m_pendingPeer == channel->peer()) {
-        if (channel->m_mode == HUdpChannel::Mode::Pull && channel->m_pullHandler) {
-            std::function<void()> handler = channel->m_pullHandler;
-            handler();
-        } else if (channel->m_mode == HUdpChannel::Mode::Push && channel->m_handler) {
-            ssize_t n = ::recv(m_sockfd, channel->m_data, channel->m_size, 0);
-            m_pending = false;
-            std::function<void(ssize_t)> handler = channel->m_handler;
-            handler(n);
-        }
+    if (m_pending && m_pendingPeer == channel->peer() && channel->m_onReadable) {
+        std::function<void()> handler = channel->m_onReadable;
+        handler();
     }
 
     if (m_pending && m_pendingPeer == channel->peer()) {
         hLog() << "Dropping datagram with no consumer";
         ::recv(m_sockfd, dummy, sizeof(dummy), 0);
         m_pending = false;
-        if (channel->m_mode == HUdpChannel::Mode::Idle)
+        if (!channel->m_onReadable)
             m_chans.erase(channel->peer());
     }
 

@@ -23,30 +23,16 @@ public:
 
     void close() override;
 
-    // Armed until close() or the next read().
-    void read(char *data, size_t size, std::function<void(ssize_t)> handler) override;
-    ssize_t write(const char *data, size_t size) override;
+    void onReadable(std::function<void()> handler) override;
+    ssize_t read(char *data, size_t size) override;
+    bool readable() const override;
 
-    // Armed until close() or the next onDatagram(). The datagram stays in the
-    // socket until recv(). A second recv() in the same turn returns -2.
-    void onDatagram(std::function<void()> handler);
-    ssize_t recv(char *data, size_t size);
-    bool datagramPending() const;
+    ssize_t write(const char *data, size_t size) override;
 
     HSocketAddress peer() const;
 
 private:
-    enum class Mode {
-        Idle,
-        Push,
-        Pull,
-    };
-
-    Mode m_mode = Mode::Idle;
-    std::function<void(ssize_t)> m_handler;
-    std::function<void()> m_pullHandler;
-    char *m_data = nullptr;
-    size_t m_size = 0;
+    std::function<void()> m_onReadable;
 
     HSocketAddress m_peer;
     HUdpServer *m_server;

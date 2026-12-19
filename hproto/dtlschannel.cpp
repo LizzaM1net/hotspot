@@ -14,7 +14,7 @@ extern "C" int hdtls_io_recv(WOLFSSL *ssl, char *buf, int sz, void *ctx)
     if (!self->m_udp)
         return WOLFSSL_CBIO_ERR_CONN_CLOSE;
 
-    ssize_t n = self->m_udp->recv(buf, static_cast<size_t>(sz));
+    ssize_t n = self->m_udp->read(buf, static_cast<size_t>(sz));
     if (n == -2)
         return WOLFSSL_CBIO_ERR_WANT_READ;
     if (n < 0)
@@ -58,7 +58,7 @@ HDtlsChannel::HDtlsChannel(HUdpChannel *udp, WOLFSSL_CTX *ctx)
 HDtlsChannel::~HDtlsChannel()
 {
     m_state = State::Dead;
-    m_handler = nullptr;
+    m_onReadable = nullptr;
     m_udp = nullptr;
     if (m_ssl) {
         wolfSSL_free(m_ssl);
@@ -80,7 +80,7 @@ void HDtlsChannel::accept()
 
     m_state = State::Accepting;
     std::shared_ptr<HDtlsChannel> self = shared_from_this();
-    m_udp->onDatagram([self]() { self->drive(); });
+    m_udp->onReadable([self]() { self->notifyReadable(); });
 }
 
 void HDtlsChannel::connect()
@@ -90,15 +90,66 @@ void HDtlsChannel::connect()
 
     m_state = State::Connecting;
     std::shared_ptr<HDtlsChannel> self = shared_from_this();
-    m_udp->onDatagram([self]() { self->drive(); });
-    drive();
+    m_udp->onReadable([self]() { self->notifyReadable(); });
+    if (!handshake() && m_state == State::Dead)
+        notifyReadable();
 }
 
-void HDtlsChannel::read(char *data, size_t size, std::function<void(ssize_t)> handler)
+void HDtlsChannel::onReadable(std::function<void()> handler)
 {
-    m_data = data;
-    m_size = size;
-    m_handler = std::move(handler);
+    m_onReadable = std::move(handler);
+}
+
+bool HDtlsChannel::readable() const
+{
+    if (m_state == State::Dead)
+        return m_result != -2;
+    if (m_udp && m_udp->readable())
+        return true;
+    return m_ssl && m_state == State::Established && wolfSSL_pending(m_ssl) > 0;
+}
+
+void HDtlsChannel::notifyReadable()
+{
+    if (m_onReadable)
+        m_onReadable();
+}
+
+ssize_t HDtlsChannel::read(char *data, size_t size)
+{
+    if (m_state == State::Dead)
+        return m_result == -2 ? -1 : m_result;
+    if (!m_ssl || m_state == State::Idle)
+        return -1;
+
+    if (m_state == State::Accepting || m_state == State::Connecting) {
+        if (!handshake())
+            return m_state == State::Dead ? m_result : -2;
+    }
+
+    if (m_state != State::Established)
+        return -2;
+
+    int n = wolfSSL_read(m_ssl, data, static_cast<int>(size));
+    if (n > 0)
+        return n;
+
+    int err = wolfSSL_get_error(m_ssl, n);
+    if (err == WOLFSSL_ERROR_WANT_READ || err == WOLFSSL_ERROR_WANT_WRITE)
+        return -2;
+    if (err == WOLFSSL_ERROR_ZERO_RETURN) {
+        hLog() << "Peer closed";
+        wolfSSL_shutdown(m_ssl);
+        m_state = State::Dead;
+        m_result = 0;
+        return 0;
+    }
+
+    const char *reason = wolfSSL_ERR_reason_error_string(err);
+    hLog() << "Read failed:" << err << (reason ? reason : "");
+    m_state = State::Dead;
+    m_result = -1;
+    return -1;
 }
 
 ssize_t HDtlsChannel::write(const char *data, size_t size)
@@ -121,7 +172,9 @@ void HDtlsChannel::close()
         return;
 
     m_state = State::Dead;
-    m_handler = nullptr;
+    m_onReadable = nullptr;
+    if (m_result == -2)
+        m_result = -1;
     if (m_udp) {
         HUdpChannel *udp = m_udp;
         m_udp = nullptr;
@@ -142,62 +195,22 @@ void HDtlsChannel::flushQueued()
     m_queued.clear();
 }
 
-void HDtlsChannel::fail(ssize_t n)
+bool HDtlsChannel::handshake()
 {
-    std::function<void(ssize_t)> handler = std::move(m_handler);
-    m_state = State::Dead;
-    if (handler)
-        handler(n);
-}
-
-void HDtlsChannel::drive()
-{
-    if (!m_ssl || m_state == State::Dead || m_state == State::Idle)
-        return;
-
-    if (m_state == State::Accepting || m_state == State::Connecting) {
-        int ret = m_state == State::Accepting ? wolfSSL_accept(m_ssl) : wolfSSL_connect(m_ssl);
-        if (ret != WOLFSSL_SUCCESS) {
-            int err = wolfSSL_get_error(m_ssl, ret);
-            if (err == WOLFSSL_ERROR_WANT_READ || err == WOLFSSL_ERROR_WANT_WRITE)
-                return;
-            const char *reason = wolfSSL_ERR_reason_error_string(err);
-            hLog() << "Handshake failed:" << err << (reason ? reason : "");
-            fail(-1);
-            return;
-        }
-        m_state = State::Established;
-        hLog() << "Handshake ok";
-        flushQueued();
-        if (m_state == State::Dead)
-            return;
-    }
-
-    if (m_state != State::Established || !m_handler || !m_data)
-        return;
-
-    while (true) {
-        int n = wolfSSL_read(m_ssl, m_data, static_cast<int>(m_size));
-        if (n > 0) {
-            std::function<void(ssize_t)> handler = m_handler;
-            handler(n);
-            if (m_state == State::Dead)
-                return;
-            continue;
-        }
-
-        int err = wolfSSL_get_error(m_ssl, n);
+    int ret = m_state == State::Accepting ? wolfSSL_accept(m_ssl) : wolfSSL_connect(m_ssl);
+    if (ret != WOLFSSL_SUCCESS) {
+        int err = wolfSSL_get_error(m_ssl, ret);
         if (err == WOLFSSL_ERROR_WANT_READ || err == WOLFSSL_ERROR_WANT_WRITE)
-            return;
-        if (err == WOLFSSL_ERROR_ZERO_RETURN) {
-            hLog() << "Peer closed";
-            wolfSSL_shutdown(m_ssl);
-            fail(0);
-        } else {
-            const char *reason = wolfSSL_ERR_reason_error_string(err);
-            hLog() << "Read failed:" << err << (reason ? reason : "");
-            fail(-1);
-        }
-        return;
+            return false;
+        const char *reason = wolfSSL_ERR_reason_error_string(err);
+        hLog() << "Handshake failed:" << err << (reason ? reason : "");
+        m_state = State::Dead;
+        m_result = -1;
+        return false;
     }
+
+    m_state = State::Established;
+    hLog() << "Handshake ok";
+    flushQueued();
+    return m_state == State::Established;
 }
