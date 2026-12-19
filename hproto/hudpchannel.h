@@ -12,7 +12,6 @@
 class HUdpServer;
 
 class HUdpChannel : public HChannel {
-    friend class HUdpServer;
 public:
     HUdpChannel(HUdpServer *server, HSocketAddress peer,
                 const std::function<void(HUdpChannel *)> &handler);
@@ -31,6 +30,9 @@ public:
 
     HSocketAddress peer() const;
 
+    bool hasReader() const;
+    void notifyReadable();
+
 private:
     std::function<void()> m_onReadable;
 
@@ -39,7 +41,6 @@ private:
 };
 
 class HUdpServer {
-    friend class HUdpChannel;
 public:
     HUdpServer(in_addr_t addr, uint16_t port,
                std::function<void(HUdpChannel *)> newHandler);
@@ -53,8 +54,11 @@ public:
     std::shared_ptr<HUdpChannel> channelToAddress(HSocketAddress address);
     void closeChannel(HUdpChannel *channel);
 
-private:
+    bool readable(HSocketAddress peer) const;
+    ssize_t read(HSocketAddress peer, char *data, size_t size);
     ssize_t write(const char *data, size_t size, HSocketAddress addr);
+
+private:
 
     bool m_valid = false;
     int m_sockfd = 0;
