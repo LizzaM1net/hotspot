@@ -105,7 +105,7 @@ bool HUdpServer::processDatagram() {
     if (recvfrom(m_sockfd, dummy, sizeof(dummy),
                 MSG_PEEK,
                 (struct sockaddr *)&sender, &sender_len) < 0) {
-        if (errno == EINTR || errno == EWOULDBLOCK)
+        if (errno == EINTR || errno == EWOULDBLOCK || errno == EAGAIN)
             return true;
         hLog() << "Fatal socket error:" << strerror(errno);
         return false;

@@ -4,8 +4,33 @@
 
 #include <wolfssl/options.h>
 #include <wolfssl/ssl.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #include <utility>
+
+namespace {
+
+int acceptAnyCertificate(int, WOLFSSL_X509_STORE_CTX *)
+{
+    return 1;
+}
+
+std::string sha256Hex(const unsigned char *data, int size)
+{
+    unsigned char digest[WC_SHA256_DIGEST_SIZE];
+    if (size < 0 || wc_Sha256Hash(data, static_cast<word32>(size), digest) != 0)
+        return {};
+
+    static const char *hex = "0123456789abcdef";
+    std::string out(WC_SHA256_DIGEST_SIZE * 2, '0');
+    for (int i = 0; i < WC_SHA256_DIGEST_SIZE; ++i) {
+        out[static_cast<size_t>(i) * 2] = hex[digest[i] >> 4];
+        out[static_cast<size_t>(i) * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    return out;
+}
+
+}
 
 extern "C" int hdtls_io_recv(WOLFSSL *ssl, char *buf, int sz, void *ctx)
 {
@@ -53,6 +78,10 @@ HDtlsChannel::HDtlsChannel(HUdpChannel *udp, WOLFSSL_CTX *ctx)
     wolfSSL_SetIOReadCtx(m_ssl, this);
     wolfSSL_SetIOWriteCtx(m_ssl, this);
     wolfSSL_dtls_set_using_nonblock(m_ssl, 1);
+    /* Default wolfSSL DTLS datagrams are 1400 bytes. This path drops UDP
+       payloads above 1390, so keep handshake flights under that. */
+    if (wolfSSL_dtls_set_mtu(m_ssl, 1280) != WOLFSSL_SUCCESS)
+        hLog() << "wolfSSL_dtls_set_mtu failed";
 }
 
 HDtlsChannel::~HDtlsChannel()
@@ -71,6 +100,35 @@ void HDtlsChannel::setVerifyPeer(bool verify)
     if (!m_ssl)
         return;
     wolfSSL_set_verify(m_ssl, verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE, nullptr);
+}
+
+void HDtlsChannel::acceptAnyPeerCertificate()
+{
+    if (!m_ssl)
+        return;
+    // Ephemeral peer certificates are self-signed. The caller checks the hash.
+    wolfSSL_set_verify(m_ssl, WOLFSSL_VERIFY_PEER, acceptAnyCertificate);
+}
+
+bool HDtlsChannel::established() const
+{
+    return m_state == State::Established;
+}
+
+std::string HDtlsChannel::peerCertificateHash() const
+{
+    if (!m_ssl)
+        return {};
+
+    WOLFSSL_X509 *cert = wolfSSL_get_peer_certificate(m_ssl);
+    if (!cert)
+        return {};
+
+    int size = 0;
+    const unsigned char *der = wolfSSL_X509_get_der(cert, &size);
+    std::string hash = der ? sha256Hex(der, size) : std::string();
+    wolfSSL_X509_free(cert);
+    return hash;
 }
 
 void HDtlsChannel::accept()
@@ -201,6 +259,17 @@ bool HDtlsChannel::handshake()
     if (ret != WOLFSSL_SUCCESS) {
         int err = wolfSSL_get_error(m_ssl, ret);
         if (err == WOLFSSL_ERROR_WANT_READ || err == WOLFSSL_ERROR_WANT_WRITE)
+            return false;
+        /* The peer can finish first and send application data while this
+           side is still in wolfSSL_connect. The handshake is done; the
+           bytes stay queued for the following wolfSSL_read. */
+        if (err == APP_DATA_READY && wolfSSL_is_init_finished(m_ssl)) {
+            m_state = State::Established;
+            hLog() << "Handshake ok";
+            flushQueued();
+            return m_state == State::Established;
+        }
+        if (err == APP_DATA_READY)
             return false;
         const char *reason = wolfSSL_ERR_reason_error_string(err);
         hLog() << "Handshake failed:" << err << (reason ? reason : "");

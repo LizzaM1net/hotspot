@@ -1,5 +1,9 @@
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(WOLFSSL REQUIRED IMPORTED_TARGET wolfssl)
+if(ANDROID)
+    find_package(wolfssl REQUIRED CONFIG)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(WOLFSSL REQUIRED IMPORTED_TARGET wolfssl)
+endif()
 
 add_library(hproto
     hlog.h
@@ -16,7 +20,11 @@ add_library(hproto
     dtlschannel.cpp
 )
 
-target_link_libraries(hproto PUBLIC PkgConfig::WOLFSSL)
+if(ANDROID)
+    target_link_libraries(hproto PUBLIC wolfssl::wolfssl)
+else()
+    target_link_libraries(hproto PUBLIC PkgConfig::WOLFSSL)
+endif()
 
 target_include_directories(hproto
     PUBLIC .
