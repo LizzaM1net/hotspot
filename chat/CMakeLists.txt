@@ -39,6 +39,10 @@ target_link_libraries(hchat
     hproto
 )
 
+if(APPLE)
+    target_link_libraries(hchat PRIVATE "-framework IOKit" "-framework CoreFoundation")
+endif()
+
 if(ANDROID)
     set_property(TARGET hchat PROPERTY QT_ANDROID_PERMISSIONS
         android.permission.INTERNET
