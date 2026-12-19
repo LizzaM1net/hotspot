@@ -60,21 +60,28 @@ int main() {
         session.channel = dtls;
         hLog() << "Got new peer";
 
-        dtls->read(session.buffer, sizeof(session.buffer), [udp, &sessions](ssize_t n) {
-            auto it = sessions.find(udp->peer());
-            if (it == sessions.end())
-                return;
+        dtls->onReadable([udp, &sessions, dtls]() {
+            for (;;) {
+                auto it = sessions.find(udp->peer());
+                if (it == sessions.end())
+                    return;
 
-            std::shared_ptr<HDtlsChannel> channel = it->second.channel;
-            if (n <= 0) {
-                sessions.erase(it);
-                channel->close();
-                return;
-            }
+                ssize_t n = dtls->read(it->second.buffer, sizeof(it->second.buffer));
+                if (n == -2)
+                    return;
 
-            auto &session = it->second;
-            std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(session.buffer);
-            if (std::get_if<RouterCreateWaitroomRequest>(&var)) {
+                std::shared_ptr<HDtlsChannel> channel = it->second.channel;
+                if (n <= 0) {
+                    sessions.erase(it);
+                    channel->close();
+                    return;
+                }
+
+                auto &session = it->second;
+                std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(session.buffer);
+                if (!std::get_if<RouterCreateWaitroomRequest>(&var))
+                    continue;
+
                 std::shared_ptr<HDtlsChannel> other;
                 HSocketAddress otherPeer;
                 for (auto& [sender, candidate] : sessions) {
@@ -87,7 +94,7 @@ int main() {
 
                 if (!other) {
                     session.isAwaitingPeer = true;
-                    return;
+                    continue;
                 }
 
                 hLog() << "sending redirect";
@@ -98,6 +105,7 @@ int main() {
                 other->close();
                 channel->close();
                 hLog() << "Redirected peers to each other";
+                return;
             }
         });
         dtls->accept();
