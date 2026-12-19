@@ -28,21 +28,26 @@ void HUdpChannel::onReadable(std::function<void()> handler) {
 }
 
 bool HUdpChannel::readable() const {
-    return m_server->m_pending && m_server->m_pendingPeer == m_peer;
+    return m_server->readable(m_peer);
 }
 
 ssize_t HUdpChannel::read(char *data, size_t size) {
-    if (!m_server->m_pending || !(m_server->m_pendingPeer == m_peer))
-        return -2;
-
-    ssize_t n = ::recv(m_server->m_sockfd, data, size, 0);
-    if (n >= 0)
-        m_server->m_pending = false;
-    return n;
+    return m_server->read(m_peer, data, size);
 }
 
 ssize_t HUdpChannel::write(const char *data, size_t size) {
     return m_server->write(data, size, peer());
+}
+
+bool HUdpChannel::hasReader() const {
+    return static_cast<bool>(m_onReadable);
+}
+
+void HUdpChannel::notifyReadable() {
+    if (!m_onReadable)
+        return;
+    std::function<void()> handler = m_onReadable;
+    handler();
 }
 
 HSocketAddress HUdpChannel::peer() const {
@@ -115,16 +120,14 @@ bool HUdpServer::processDatagram() {
         m_chans[sender] = channel;
     }
 
-    if (m_pending && m_pendingPeer == channel->peer() && channel->m_onReadable) {
-        std::function<void()> handler = channel->m_onReadable;
-        handler();
-    }
+    if (m_pending && m_pendingPeer == channel->peer())
+        channel->notifyReadable();
 
     if (m_pending && m_pendingPeer == channel->peer()) {
         hLog() << "Dropping datagram with no consumer";
         ::recv(m_sockfd, dummy, sizeof(dummy), 0);
         m_pending = false;
-        if (!channel->m_onReadable)
+        if (!channel->hasReader())
             m_chans.erase(channel->peer());
     }
 
@@ -146,6 +149,20 @@ std::shared_ptr<HUdpChannel> HUdpServer::channelToAddress(HSocketAddress address
 
 void HUdpServer::closeChannel(HUdpChannel *channel) {
     m_chans.erase(channel->peer());
+}
+
+bool HUdpServer::readable(HSocketAddress peer) const {
+    return m_pending && m_pendingPeer == peer;
+}
+
+ssize_t HUdpServer::read(HSocketAddress peer, char *data, size_t size) {
+    if (!m_pending || !(m_pendingPeer == peer))
+        return -2;
+
+    ssize_t n = ::recv(m_sockfd, data, size, 0);
+    if (n >= 0)
+        m_pending = false;
+    return n;
 }
 
 ssize_t HUdpServer::write(const char *data, size_t size, HSocketAddress addr) {
