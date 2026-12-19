@@ -17,3 +17,17 @@ add_test(NAME reflection COMMAND test_reflection)
 add_executable(test_hbuffer test_hbuffer.cpp)
 target_link_libraries(test_hbuffer PRIVATE hproto Catch2::Catch2WithMain)
 add_test(NAME hbuffer COMMAND test_hbuffer)
+
+add_executable(test_udp test_udp.cpp)
+target_link_libraries(test_udp PRIVATE hproto Catch2::Catch2WithMain)
+add_test(NAME udp COMMAND test_udp)
+set_tests_properties(udp PROPERTIES TIMEOUT 10)
+
+add_executable(test_dtls test_dtls.cpp)
+target_link_libraries(test_dtls PRIVATE hproto Catch2::Catch2WithMain)
+target_compile_definitions(test_dtls PRIVATE
+    HOTSPOT_SERVER_CERT="${CMAKE_SOURCE_DIR}/certs/server-cert.pem"
+    HOTSPOT_SERVER_KEY="${CMAKE_SOURCE_DIR}/certs/server-key.pem"
+)
+add_test(NAME dtls COMMAND test_dtls)
+set_tests_properties(dtls PROPERTIES TIMEOUT 15)
