@@ -1,4 +1,6 @@
 #include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <wolfssl/options.h>
@@ -11,24 +13,90 @@
 #include "hproto_types.h"
 #include "hudpchannel.h"
 
+#include <chrono>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
-static void send_redirect(HDtlsChannel *chan, HSocketAddress peer) {
-    RouterRedirectAnswer answer { peer };
-    std::variant<std::monostate, RouterRedirectAnswer> v = answer;
+namespace {
 
-    std::vector<char> buf(hproto_size(v));
-    hproto_write(v, buf.data());
-    chan->write(buf.data(), buf.size());
+int acceptAnyCertificate(int, WOLFSSL_X509_STORE_CTX *)
+{
+    return 1;
+}
+
+void sendVariant(HDtlsChannel *channel, const auto &message)
+{
+    std::variant<std::monostate, std::decay_t<decltype(message)>> packet = message;
+    std::vector<char> buf(hproto_size(packet));
+    hproto_write(packet, buf.data());
+    channel->write(buf.data(), buf.size());
 }
 
 struct Session {
     std::shared_ptr<HDtlsChannel> channel;
-    bool isAwaitingPeer = false;
-    char buffer[1500] = {};
+    std::string keyHash;
+    std::string requestedPeer;
+    bool ready = false;
+    std::chrono::steady_clock::time_point seen = std::chrono::steady_clock::now();
+    char buffer[8192] = {};
 };
+
+Session *sessionByHash(std::map<HSocketAddress, Session> &sessions, const std::string &hash)
+{
+    for (auto &entry : sessions) {
+        if (entry.second.ready && entry.second.keyHash == hash)
+            return &entry.second;
+    }
+    return nullptr;
+}
+
+HSocketAddress addressByHash(std::map<HSocketAddress, Session> &sessions, const std::string &hash)
+{
+    for (auto &entry : sessions) {
+        if (entry.second.ready && entry.second.keyHash == hash)
+            return entry.first;
+    }
+    return {};
+}
+
+void broadcastPeerLists(std::map<HSocketAddress, Session> &sessions)
+{
+    for (auto &recipient : sessions) {
+        if (!recipient.second.ready || !recipient.second.channel)
+            continue;
+
+        std::string hashes;
+        for (auto &peer : sessions) {
+            if (!peer.second.ready || peer.second.keyHash == recipient.second.keyHash)
+                continue;
+            if (!hashes.empty())
+                hashes.push_back('\n');
+            hashes += peer.second.keyHash;
+        }
+        sendVariant(recipient.second.channel.get(), LobbyPeerList{hashes});
+    }
+}
+
+void redirectPair(std::map<HSocketAddress, Session> &sessions, const std::string &leftHash, const std::string &rightHash)
+{
+    Session *left = sessionByHash(sessions, leftHash);
+    Session *right = sessionByHash(sessions, rightHash);
+    if (!left || !right || !left->channel || !right->channel)
+        return;
+
+    HSocketAddress leftAddress = addressByHash(sessions, leftHash);
+    HSocketAddress rightAddress = addressByHash(sessions, rightHash);
+    // Addresses leave the relay only after both peers have agreed to talk.
+    sendVariant(left->channel.get(), RouterRedirectAnswer{rightAddress, leftAddress, rightHash});
+    sendVariant(right->channel.get(), RouterRedirectAnswer{leftAddress, rightAddress, leftHash});
+    left->requestedPeer.clear();
+    right->requestedPeer.clear();
+    hLog() << "Redirected" << leftHash << rightHash;
+}
+
+} // namespace
 
 int main() {
     hLog() << "Starting hotspot relay server";
@@ -51,6 +119,8 @@ int main() {
         hLog() << "Private key loading failed";
         return 1;
     }
+    // Clients present ephemeral certificates so the lobby can identify them by hash.
+    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, acceptAnyCertificate);
 
     std::map<HSocketAddress, Session> sessions;
 
@@ -67,45 +137,59 @@ int main() {
                     return;
 
                 ssize_t n = dtls->read(it->second.buffer, sizeof(it->second.buffer));
+                it->second.seen = std::chrono::steady_clock::now();
+                if (!it->second.ready && dtls->established()) {
+                    it->second.keyHash = dtls->peerCertificateHash();
+                    it->second.ready = !it->second.keyHash.empty();
+                    if (it->second.ready) {
+                        hLog() << "Lobby peer" << it->second.keyHash;
+                        broadcastPeerLists(sessions);
+                    }
+                }
                 if (n == -2)
                     return;
 
                 std::shared_ptr<HDtlsChannel> channel = it->second.channel;
                 if (n <= 0) {
+                    std::string gone = it->second.keyHash;
                     sessions.erase(it);
                     channel->close();
+                    for (auto &entry : sessions) {
+                        if (entry.second.requestedPeer == gone)
+                            entry.second.requestedPeer.clear();
+                    }
+                    broadcastPeerLists(sessions);
                     return;
                 }
 
                 auto &session = it->second;
-                std::variant<std::monostate, RouterCreateWaitroomRequest> var = hproto_read<decltype(var)>(session.buffer);
-                if (!std::get_if<RouterCreateWaitroomRequest>(&var))
+                std::variant<std::monostate, LobbyConnectRequest, LobbyConnectAccept, LobbyHeartbeat> var =
+                    hproto_read<decltype(var)>(session.buffer);
+                if (std::holds_alternative<LobbyHeartbeat>(var))
                     continue;
 
-                std::shared_ptr<HDtlsChannel> other;
-                HSocketAddress otherPeer;
-                for (auto& [sender, candidate] : sessions) {
-                    if (sender == udp->peer() || !candidate.isAwaitingPeer)
+                if (auto *request = std::get_if<LobbyConnectRequest>(&var)) {
+                    Session *target = sessionByHash(sessions, request->peerHash);
+                    if (!target || request->peerHash == session.keyHash)
                         continue;
-                    other = candidate.channel;
-                    otherPeer = sender;
-                    break;
-                }
 
-                if (!other) {
-                    session.isAwaitingPeer = true;
+                    session.requestedPeer = request->peerHash;
+                    if (target->requestedPeer == session.keyHash) {
+                        redirectPair(sessions, session.keyHash, target->keyHash);
+                        continue;
+                    }
+
+                    sendVariant(target->channel.get(), LobbyConnectOffer{session.keyHash});
+                    hLog() << "Connect offer" << session.keyHash << request->peerHash;
                     continue;
                 }
 
-                hLog() << "sending redirect";
-                send_redirect(other.get(), udp->peer());
-                send_redirect(channel.get(), otherPeer);
-                sessions.erase(otherPeer);
-                sessions.erase(udp->peer());
-                other->close();
-                channel->close();
-                hLog() << "Redirected peers to each other";
-                return;
+                if (auto *accept = std::get_if<LobbyConnectAccept>(&var)) {
+                    Session *initiator = sessionByHash(sessions, accept->peerHash);
+                    if (!initiator || initiator->requestedPeer != session.keyHash)
+                        continue;
+                    redirectPair(sessions, initiator->keyHash, session.keyHash);
+                }
             }
         });
         dtls->accept();
@@ -114,9 +198,33 @@ int main() {
     if (!server.isValid())
         return 1;
 
-    while (true)
+    timeval timeout { 1, 0 };
+    setsockopt(server.sockfd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+    while (true) {
         if (!server.processDatagram())
             break;
+
+        const auto now = std::chrono::steady_clock::now();
+        bool dropped = false;
+        for (auto it = sessions.begin(); it != sessions.end();) {
+            if (now - it->second.seen <= std::chrono::seconds(5)) {
+                ++it;
+                continue;
+            }
+            std::string gone = it->second.keyHash;
+            if (it->second.channel)
+                it->second.channel->close();
+            it = sessions.erase(it);
+            for (auto &entry : sessions) {
+                if (entry.second.requestedPeer == gone)
+                    entry.second.requestedPeer.clear();
+            }
+            dropped = true;
+        }
+        if (dropped)
+            broadcastPeerLists(sessions);
+    }
 
     for (auto &entry : sessions)
         if (entry.second.channel)

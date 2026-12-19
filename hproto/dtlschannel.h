@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 struct WOLFSSL;
@@ -26,6 +27,9 @@ public:
     void accept();
     void connect();
     void setVerifyPeer(bool verify);
+    void acceptAnyPeerCertificate();
+    bool established() const;
+    std::string peerCertificateHash() const;
 
     void onReadable(std::function<void()> handler) override;
     ssize_t read(char *data, size_t size) override;

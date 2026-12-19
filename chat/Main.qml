@@ -5,115 +5,165 @@ import HotspotChat
 
 ApplicationWindow {
     width: 640
-    height: 480
+    height: 720
     visible: true
-    title: qsTr("Hello World")
+    title: hotspot.activeHash === "" ? "Hotspot" : "Chat"
 
     HotspotChat {
         id: hotspot
+    }
 
-        url: addressField.text
+    header: ToolBar {
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
 
-        onRedirected: (url) => {
-            addressField.text = url
-            // hotspot.send("hei?")
-            addressField.focus = false
+            ToolButton {
+                visible: hotspot.activeHash !== ""
+                text: "Back"
+                onClicked: hotspot.backToLobby()
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: hotspot.activeHash === "" ? "Hotspot" : hotspot.activeHash
+                elide: Text.ElideMiddle
+                font.pixelSize: hotspot.activeHash === "" ? 20 : 13
+                font.bold: hotspot.activeHash === ""
+            }
         }
     }
 
-    ColumnLayout {
+    StackLayout {
         anchors.fill: parent
-
-        RowLayout {
-            Label {
-                id: localPort
-                text: hotspot.port
-            }
-
-            TextField {
-                id: addressField
-                Layout.fillWidth: true
-
-                text: "h://127.0.0.1:17171"
-                // text: "h://94.159.103.63:17171"
-            }
-
-            Rectangle {
-                height: addressField.height/2
-                width: height
-
-                radius: height/2
-                color: hotspot.connected ? "green" : "red"
-            }
-        }
+        currentIndex: hotspot.activeHash === "" ? 0 : 1
 
         ListView {
-            id: listView
+            id: lobby
 
-            Layout.fillHeight: true
-            Layout.fillWidth: true
-
-            spacing: 20
             clip: true
+            model: hotspot.peers
 
-            model: hotspot.messages
-            delegate: Rectangle {
-                id: delegate
+            delegate: ItemDelegate {
+                required property string hash
+                required property string preview
+                required property bool previewBold
+                required property bool incoming
+                required property bool connected
 
-                required property string from
-                required property string type
-                required property string text
-                required property string path
+                width: lobby.width
+                height: 72
 
-                width: listView.width*0.7
-                height: 40
-                // anchors.left: index%2==0 && parent ? parent.left : undefined
-                anchors.right: from == "local" && parent ? parent.right : undefined
+                onClicked: hotspot.openPeer(hash)
 
-                color: from == "remote" ? "green" : "red"
-                radius: 5
+                contentItem: ColumnLayout {
+                    spacing: 4
 
-                Row {
-                    anchors.centerIn: parent
-
-                    Button {
-                        icon.name: "document"
-                        visible: delegate.type === "file"
-                        onClicked: Qt.openUrlExternally(delegate.path)
+                    Label {
+                        Layout.fillWidth: true
+                        text: hash
+                        elide: Text.ElideMiddle
+                        font.pixelSize: 14
                     }
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: delegate.text
+                    Label {
+                        Layout.fillWidth: true
+                        text: preview
+                        elide: Text.ElideRight
+                        visible: preview !== ""
+                        font.bold: previewBold
+                        color: previewBold ? palette.text : palette.placeholderText
                     }
                 }
             }
 
-            opacity: dropArea.containsDrag ? 0.5 : 1
-
-            DropArea {
-                id: dropArea
-
-                anchors.fill: parent
-                onDropped: (drop) => {
-                    hotspot.sendFile(drop.text)
-                }
+            Label {
+                anchors.centerIn: parent
+                visible: lobby.count === 0
+                text: "No peers online"
+                color: palette.placeholderText
             }
         }
 
-        RowLayout {
-            TextField {
-                id: messageText
-                Layout.fillWidth: true
+        ColumnLayout {
+            spacing: 0
 
-                onAccepted: {
-                    hotspot.send(text)
-                    text = ""
+            ListView {
+                id: messages
+
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: hotspot.messages
+
+                delegate: Rectangle {
+                    id: bubble
+                    required property string from
+                    required property string type
+                    required property string text
+                    required property string path
+
+                    width: Math.min(messages.width * 0.72, 360)
+                    height: 44
+                    x: from === "local" ? messages.width - width - 12 : 12
+                    radius: 8
+                    color: from === "remote" ? "#d8f3dc" : "#dbe7ff"
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Button {
+                            visible: type === "file"
+                            text: "Open"
+                            onClicked: Qt.openUrlExternally(path)
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: bubble.text
+                        }
+                    }
+                }
+
+                DropArea {
+                    anchors.fill: parent
+                    onDropped: (drop) => hotspot.sendFile(drop.text)
                 }
             }
+
             Button {
-                icon.name: "done"
-                onClicked: messageText.accepted()
+                Layout.fillWidth: true
+                Layout.margins: 12
+                Layout.preferredHeight: 48
+                visible: !hotspot.dialogConnected
+                enabled: !hotspot.dialogOutgoing && !hotspot.dialogConnecting
+                text: hotspot.dialogIncoming ? "Accept" : (hotspot.dialogConnecting ? "Connecting" : (hotspot.dialogOutgoing ? "Waiting for peer" : "Start dialog"))
+                onClicked: hotspot.dialogIncoming ? hotspot.acceptDialog() : hotspot.startDialog()
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 12
+                visible: hotspot.dialogConnected
+
+                TextField {
+                    id: messageText
+                    Layout.fillWidth: true
+                    placeholderText: "Message"
+
+                    onAccepted: {
+                        hotspot.send(text)
+                        text = ""
+                    }
+                }
+
+                Button {
+                    text: "Send"
+                    onClicked: messageText.accepted()
+                }
             }
         }
     }

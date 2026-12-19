@@ -9,15 +9,51 @@
 #include <wolfssl/wolfcrypt/asn_public.h>
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/random.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #include <QFile>
-#include <QTemporaryFile>
 #include <QStandardPaths>
-#include <QGuiApplication>
 #include <QDateTime>
 #include <QHostAddress>
+#include <QTimer>
 
 #include <cstring>
+#include <set>
+#include <sstream>
+#include <type_traits>
+
+#include <QUrl>
+
+namespace {
+
+constexpr char kRelayHost[] = "48.102.22.40";
+constexpr uint16_t kRelayPort = 17171;
+
+std::string sha256Hex(const unsigned char *data, int size)
+{
+    unsigned char digest[WC_SHA256_DIGEST_SIZE];
+    if (size < 0 || wc_Sha256Hash(data, static_cast<word32>(size), digest) != 0)
+        return {};
+
+    static const char *hex = "0123456789abcdef";
+    std::string out(WC_SHA256_DIGEST_SIZE * 2, '0');
+    for (int i = 0; i < WC_SHA256_DIGEST_SIZE; ++i) {
+        out[static_cast<size_t>(i) * 2] = hex[digest[i] >> 4];
+        out[static_cast<size_t>(i) * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    return out;
+}
+
+void writeTo(HDtlsChannel *channel, const auto &message)
+{
+    using Message = std::decay_t<decltype(message)>;
+    std::variant<std::monostate, Message> packet = message;
+    std::vector<char> buf(hproto_size(packet));
+    hproto_write(packet, buf.data());
+    channel->write(buf.data(), buf.size());
+}
+
+} // namespace
 
 HotspotChat::HotspotChat(QObject *parent)
     : QObject{parent}
@@ -35,8 +71,16 @@ HotspotChat::HotspotChat(QObject *parent)
         hLog() << "wolfSSL_CTX_new failed";
         return;
     }
-    if (wolfSSL_CTX_load_verify_locations(m_ctx, HOTSPOT_SERVER_CERT, nullptr) != WOLFSSL_SUCCESS)
+    QFile certFile(QStringLiteral(":/hotspot/server-cert.pem"));
+    if (!certFile.open(QIODevice::ReadOnly)) {
         hLog() << "Server certificate loading failed";
+    } else {
+        const QByteArray pem = certFile.readAll();
+        if (wolfSSL_CTX_load_verify_buffer(m_ctx,
+                reinterpret_cast<const unsigned char *>(pem.constData()),
+                pem.size(), WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS)
+            hLog() << "Server certificate loading failed";
+    }
     if (!installEphemeralCert())
         hLog() << "Ephemeral certificate generation failed";
 
@@ -45,10 +89,22 @@ HotspotChat::HotspotChat(QObject *parent)
         this, [this](){
             m_server.processDatagram();
         });
+
+    connectRelay();
+
+    auto *heartbeat = new QTimer(this);
+    connect(heartbeat, &QTimer::timeout, this, [this]() {
+        if (m_relay && m_relay->established())
+            writeTo(m_relay.get(), LobbyHeartbeat{});
+    });
+    heartbeat->start(1000);
 }
 
-HotspotChat::~HotspotChat() {
-    m_currentConnection.reset();
+HotspotChat::~HotspotChat()
+{
+    m_relay.reset();
+    for (auto &entry : m_conversations)
+        entry.second.channel.reset();
     for (auto &entry : m_links)
         if (entry.second.channel)
             entry.second.channel->close();
@@ -86,8 +142,9 @@ bool HotspotChat::installEphemeralCert()
         if (keySz > 0
             && wolfSSL_CTX_use_certificate_buffer(m_ctx, der, derSz, WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS
             && wolfSSL_CTX_use_PrivateKey_buffer(m_ctx, keyDer, keySz, WOLFSSL_FILETYPE_ASN1) == WOLFSSL_SUCCESS) {
-            ok = true;
-            hLog() << "Generated client certificate";
+            m_selfHash = sha256Hex(der, derSz);
+            ok = !m_selfHash.empty();
+            hLog() << "Generated client certificate" << m_selfHash;
         }
     }
 
@@ -96,71 +153,148 @@ bool HotspotChat::installEphemeralCert()
     return ok;
 }
 
-quint16 HotspotChat::port() {
-    return m_server.address().port();
-}
-
-QUrl HotspotChat::url() const {
-    return m_url;
-}
-
-void HotspotChat::setUrl(const QUrl &newUrl) {
-    if (m_url == newUrl)
-        return;
-
-    m_url = newUrl;
-    emit urlChanged();
-
-    std::variant<std::monostate, RouterCreateWaitroomRequest> var = RouterCreateWaitroomRequest{ m_server.address() };
-    QByteArray arr(hproto_size(var), Qt::Uninitialized);
-    hproto_write(var, arr.data());
-
-    HSocketAddress peer(QHostAddress(m_url.host()).toIPv4Address(), m_url.port());
-    HSocketAddress local = m_server.address();
-    m_verifyPeer = !m_gotRedirect;
-    m_outboundAccept = m_gotRedirect && local < peer;
-
-    if (m_currentConnection) {
-        m_currentConnection->close();
-        m_links.erase(m_currentPeer);
-        m_currentConnection.reset();
-    }
-
-    m_currentPeer = peer;
-    m_server.channelToAddress(peer);
-    auto it = m_links.find(peer);
+void HotspotChat::connectRelay()
+{
+    m_relayPeer = HSocketAddress(QHostAddress(kRelayHost).toIPv4Address(), kRelayPort);
+    m_outboundAccept = false;
+    m_server.channelToAddress(m_relayPeer);
+    auto it = m_links.find(m_relayPeer);
     if (it == m_links.end())
         return;
-    m_currentConnection = it->second.channel;
-    m_currentConnection->write(arr.data(), arr.size());
+    m_relay = it->second.channel;
 }
 
-bool HotspotChat::connected() {
-    return m_connectionState == ConnectedToPeer;
+QVariantList HotspotChat::peers() const
+{
+    QVariantList list;
+    for (const auto &entry : m_conversations) {
+        const Conversation &conversation = entry.second;
+        if (!conversation.listed && !conversation.connected)
+            continue;
+        list.append(QVariantMap{
+            {"hash", conversation.hash},
+            {"preview", conversation.preview},
+            {"previewBold", conversation.previewBold},
+            {"incoming", conversation.incoming},
+            {"connected", conversation.connected},
+        });
+    }
+    return list;
 }
 
-QVariantList HotspotChat::messages() const {
-    return m_messages;
+QString HotspotChat::activeHash() const
+{
+    return m_activeHash;
 }
 
-void HotspotChat::send(QString text) {
-    if (!m_currentConnection)
-        return;
+QVariantList HotspotChat::messages() const
+{
+    const Conversation *conversation = active();
+    return conversation ? conversation->messages : QVariantList{};
+}
 
-    std::variant<std::monostate, std::string> var = text.toStdString();
-    QByteArray arr(hproto_size(var), Qt::Uninitialized);
-    hproto_write(var, arr.data());
+bool HotspotChat::dialogConnected() const
+{
+    const Conversation *conversation = active();
+    return conversation && conversation->connected;
+}
 
-    m_currentConnection->write(arr.data(), arr.size());
+bool HotspotChat::dialogOutgoing() const
+{
+    const Conversation *conversation = active();
+    return conversation && conversation->outgoing && !conversation->connected;
+}
 
-    m_messages.append(QVariantMap({{"from", "local"}, {"type", "text"}, {"path", ""}, {"text", text}}));
+bool HotspotChat::dialogIncoming() const
+{
+    const Conversation *conversation = active();
+    return conversation && conversation->incoming && !conversation->connected;
+}
+
+bool HotspotChat::dialogConnecting() const
+{
+    const Conversation *conversation = active();
+    return conversation && conversation->connecting && !conversation->connected;
+}
+
+HotspotChat::Conversation *HotspotChat::active()
+{
+    auto it = m_conversations.find(m_activeHash);
+    return it == m_conversations.end() ? nullptr : &it->second;
+}
+
+const HotspotChat::Conversation *HotspotChat::active() const
+{
+    auto it = m_conversations.find(m_activeHash);
+    return it == m_conversations.end() ? nullptr : &it->second;
+}
+
+void HotspotChat::publish()
+{
+    emit peersChanged();
     emit messagesChanged();
+    emit activeChanged();
 }
 
-void HotspotChat::sendFile(QUrl url) {
-    if (!m_currentConnection)
+void HotspotChat::openPeer(const QString &hash)
+{
+    if (!m_conversations.contains(hash))
+        return;
+    m_activeHash = hash;
+    publish();
+}
+
+void HotspotChat::backToLobby()
+{
+    m_activeHash.clear();
+    publish();
+}
+
+void HotspotChat::startDialog()
+{
+    Conversation *conversation = active();
+    if (!conversation || !m_relay || conversation->connected || conversation->outgoing)
         return;
 
+    conversation->outgoing = true;
+    conversation->preview = QStringLiteral("Waiting for peer");
+    conversation->previewBold = false;
+    writeTo(m_relay.get(), LobbyConnectRequest{conversation->hash.toStdString()});
+    publish();
+}
+
+void HotspotChat::acceptDialog()
+{
+    Conversation *conversation = active();
+    if (!conversation || !m_relay || !conversation->incoming || conversation->connected)
+        return;
+
+    conversation->incoming = false;
+    conversation->preview = QStringLiteral("Connecting");
+    conversation->previewBold = false;
+    writeTo(m_relay.get(), LobbyConnectAccept{conversation->hash.toStdString()});
+    publish();
+}
+
+void HotspotChat::send(const QString &text)
+{
+    Conversation *conversation = active();
+    if (!conversation || !conversation->channel || !conversation->connected)
+        return;
+
+    writeTo(conversation->channel.get(), text.toStdString());
+    conversation->messages.append(QVariantMap{
+        {"from", "local"}, {"type", "text"}, {"path", ""}, {"text", text}});
+    conversation->preview = text;
+    conversation->previewBold = false;
+    publish();
+}
+
+void HotspotChat::sendFile(const QUrl &url)
+{
+    Conversation *conversation = active();
+    if (!conversation || !conversation->channel || !conversation->connected)
+        return;
     if (url.scheme() != "file")
         return;
 
@@ -173,31 +307,29 @@ void HotspotChat::sendFile(QUrl url) {
     std::vector<char> contentVector(content.begin(), content.end());
 
     QString name = file.fileName();
-    name = name.mid(name.lastIndexOf("/")+1);
-    std::variant<std::monostate, HotspotFile> var = HotspotFile{name.toStdString(), contentVector};
-    QByteArray arr(hproto_size(var), Qt::Uninitialized);
-    hproto_write(var, arr.data());
+    name = name.mid(name.lastIndexOf("/") + 1);
+    writeTo(conversation->channel.get(), HotspotFile{name.toStdString(), contentVector});
 
-    m_currentConnection->write(arr.data(), arr.size());
-
-    m_messages.append(QVariantMap({{"from", "local"}, {"type", "file"}, {"path", "file://" + file.fileName()}, {"text", name}}));
-    emit messagesChanged();
+    conversation->messages.append(QVariantMap{
+        {"from", "local"}, {"type", "file"}, {"path", "file://" + file.fileName()}, {"text", name}});
+    conversation->preview = name;
+    conversation->previewBold = false;
+    publish();
 }
 
-HotspotChat::ConnectionState HotspotChat::connectionState() const
+void HotspotChat::openPeerChannel(Conversation &conversation)
 {
-    return m_connectionState;
-}
-
-void HotspotChat::setConnectionState(ConnectionState newConnectionState)
-{
-    if (m_connectionState == newConnectionState)
+    m_addressToHash[conversation.peer] = conversation.hash;
+    m_outboundAccept = conversation.observed < conversation.peer;
+    m_server.channelToAddress(conversation.peer);
+    auto it = m_links.find(conversation.peer);
+    if (it == m_links.end())
         return;
-    m_connectionState = newConnectionState;
-    emit connectionStateChanged();
+    conversation.channel = it->second.channel;
 }
 
-void HotspotChat::onUdp(HUdpChannel *udp) {
+void HotspotChat::onUdp(HUdpChannel *udp)
+{
     if (!m_ctx)
         return;
 
@@ -205,74 +337,212 @@ void HotspotChat::onUdp(HUdpChannel *udp) {
     auto &link = m_links[udp->peer()];
     link.channel = dtls;
 
+    const bool toRelay = udp->peer() == m_relayPeer;
     HSocketAddress peer = udp->peer();
-    dtls->onReadable([this, peer, dtls]() {
+    dtls->onReadable([this, peer, dtls, toRelay]() {
         for (;;) {
             auto it = m_links.find(peer);
             if (it == m_links.end())
                 return;
             ssize_t n = dtls->read(it->second.buffer, sizeof(it->second.buffer));
+            if (!toRelay) {
+                if (auto hash = m_addressToHash.find(peer); hash != m_addressToHash.end())
+                    markPeerReady(hash->second);
+            }
             if (n == -2)
                 return;
-            handlePlaintext(peer, n);
+            if (toRelay)
+                handleRelay(n);
+            else if (auto hash = m_addressToHash.find(peer); hash != m_addressToHash.end())
+                handlePeer(hash->second, n);
             if (n <= 0)
                 return;
         }
     });
 
-    if (udp->readable() || m_outboundAccept) {
-        dtls->accept();
-    } else {
-        if (m_verifyPeer)
-            dtls->setVerifyPeer(true);
+    if (toRelay) {
+        dtls->setVerifyPeer(true);
         dtls->connect();
+        return;
     }
+
+    dtls->acceptAnyPeerCertificate();
+    if (udp->readable() || m_outboundAccept)
+        dtls->accept();
+    else
+        dtls->connect();
 }
 
-void HotspotChat::handlePlaintext(HSocketAddress peer, ssize_t n) {
-    auto it = m_links.find(peer);
+void HotspotChat::handleRelay(ssize_t n)
+{
+    auto it = m_links.find(m_relayPeer);
     if (it == m_links.end())
         return;
 
     std::shared_ptr<HDtlsChannel> channel = it->second.channel;
     if (n <= 0) {
-        if (m_currentPeer == peer)
-            m_currentConnection.reset();
+        m_relay.reset();
         m_links.erase(it);
         channel->close();
         return;
     }
 
-    hLog() << "Got new data";
-    std::variant<std::monostate, std::string, RouterRedirectAnswer, HotspotFile, RouterGreet> var = hproto_read<decltype(var)>(it->second.buffer);
-    if (std::string *string = std::get_if<std::string>(&var)) {
-        QString text = QString::fromStdString(*string);
-        m_messages.append(QVariantMap({{"from", "remote"}, {"type", "text"}, {"path", ""}, {"text", text}}));
-        emit messagesChanged();
-    } else if (RouterRedirectAnswer *answer = std::get_if<RouterRedirectAnswer>(&var)) {
-        QHostAddress addr(answer->peerAddress.ip());
-        QUrl url;
-        url.setScheme("h");
-        url.setHost(addr.toString());
-        url.setPort(answer->peerAddress.port());
+    using RelayMessage = std::variant<std::monostate, LobbyPeerList, LobbyConnectOffer, RouterRedirectAnswer>;
+    RelayMessage message = hproto_read<RelayMessage>(it->second.buffer);
 
-        if (url.isValid()) {
-            m_gotRedirect = true;
-            emit redirected(url);
+    if (auto *list = std::get_if<LobbyPeerList>(&message)) {
+        std::set<QString> present;
+        std::stringstream lines(list->hashes);
+        std::string hash;
+        while (std::getline(lines, hash)) {
+            if (hash.empty())
+                continue;
+            QString key = QString::fromStdString(hash);
+            present.insert(key);
+            Conversation &conversation = m_conversations[key];
+            conversation.hash = key;
+            conversation.listed = true;
         }
-    } else if (HotspotFile *file = std::get_if<HotspotFile>(&var)) {
+        for (auto entry = m_conversations.begin(); entry != m_conversations.end();) {
+            if (present.contains(entry->first)) {
+                ++entry;
+                continue;
+            }
+            entry->second.listed = false;
+            if (!entry->second.connected && entry->second.messages.isEmpty())
+                entry = m_conversations.erase(entry);
+            else
+                ++entry;
+        }
+        publish();
+        return;
+    }
+
+    if (auto *offer = std::get_if<LobbyConnectOffer>(&message)) {
+        QString hash = QString::fromStdString(offer->peerHash);
+        Conversation &conversation = m_conversations[hash];
+        conversation.hash = hash;
+        conversation.listed = true;
+        conversation.incoming = true;
+        conversation.preview = QStringLiteral("Connection requested");
+        conversation.previewBold = true;
+        hLog() << "Connection requested by" << offer->peerHash;
+        publish();
+        return;
+    }
+
+    if (auto *answer = std::get_if<RouterRedirectAnswer>(&message)) {
+        QString hash = QString::fromStdString(answer->peerHash);
+        Conversation &conversation = m_conversations[hash];
+        conversation.hash = hash;
+        conversation.peer = answer->peerAddress;
+        conversation.observed = answer->observedAddress;
+        conversation.incoming = false;
+        conversation.outgoing = false;
+        conversation.connecting = true;
+        conversation.preview = QStringLiteral("Connecting");
+        conversation.previewBold = false;
+        openPeerChannel(conversation);
+        hLog() << "Redirected to" << answer->peerHash;
+        publish();
+    }
+}
+
+void HotspotChat::markPeerReady(const QString &hash)
+{
+    auto conversationIt = m_conversations.find(hash);
+    if (conversationIt == m_conversations.end())
+        return;
+
+    Conversation &conversation = conversationIt->second;
+    if (!conversation.channel || !conversation.channel->established())
+        return;
+
+    const QString seen = QString::fromStdString(conversation.channel->peerCertificateHash());
+    if (seen != hash) {
+        hLog() << "Peer certificate hash mismatch";
+        conversation.connected = false;
+        conversation.connecting = false;
+        publish();
+        return;
+    }
+
+    if (conversation.connected)
+        return;
+
+    conversation.connected = true;
+    conversation.connecting = false;
+    conversation.incoming = false;
+    conversation.outgoing = false;
+    conversation.preview = QStringLiteral("Connected");
+    conversation.previewBold = false;
+    publish();
+}
+
+void HotspotChat::handlePeer(const QString &hash, ssize_t n)
+{
+    auto conversationIt = m_conversations.find(hash);
+    if (conversationIt == m_conversations.end())
+        return;
+
+    Conversation &conversation = conversationIt->second;
+    std::shared_ptr<HDtlsChannel> channel = conversation.channel;
+    if (n <= 0) {
+        conversation.connected = false;
+        conversation.channel.reset();
+        auto link = m_links.find(conversation.peer);
+        if (link != m_links.end()) {
+            std::shared_ptr<HDtlsChannel> closed = link->second.channel;
+            m_links.erase(link);
+            if (closed)
+                closed->close();
+        }
+        publish();
+        return;
+    }
+
+    if (!channel)
+        return;
+
+    const QString seen = QString::fromStdString(channel->peerCertificateHash());
+    if (seen != hash) {
+        hLog() << "Peer certificate hash mismatch";
+        conversation.connected = false;
+        publish();
+        return;
+    }
+
+    conversation.connected = true;
+    conversation.incoming = false;
+    conversation.outgoing = false;
+
+    using PeerMessage = std::variant<std::monostate, std::string, HotspotFile>;
+    auto link = m_links.find(conversation.peer);
+    if (link == m_links.end())
+        return;
+    PeerMessage message = hproto_read<PeerMessage>(link->second.buffer);
+
+    if (auto *text = std::get_if<std::string>(&message)) {
+        QString body = QString::fromStdString(*text);
+        conversation.messages.append(QVariantMap{
+            {"from", "remote"}, {"type", "text"}, {"path", ""}, {"text", body}});
+        conversation.preview = body;
+        conversation.previewBold = false;
+    } else if (auto *file = std::get_if<HotspotFile>(&message)) {
         QString name = QString::fromStdString(file->name);
-        QFile tmpFile(QStandardPaths::standardLocations(QStandardPaths::DownloadLocation).first()+"/"+name.first(name.lastIndexOf("."))+QDateTime::currentDateTime().toString("HH:mm:ss")+name.mid(name.lastIndexOf(".")));
+        QString path = QStandardPaths::standardLocations(QStandardPaths::DownloadLocation).first()
+            + "/" + name.first(name.lastIndexOf("."))
+            + QDateTime::currentDateTime().toString("HH:mm:ss")
+            + name.mid(name.lastIndexOf("."));
+        QFile tmpFile(path);
         if (!tmpFile.open(QFile::WriteOnly))
             return;
-        std::vector<char> contents = file->data;
-        tmpFile.write(contents.data(), contents.size());
+        tmpFile.write(file->data.data(), static_cast<qint64>(file->data.size()));
         tmpFile.close();
-        m_messages.append(QVariantMap({{"from", "remote"}, {"type", "file"}, {"path", "file://" + tmpFile.fileName()}, {"text", name}}));
-        emit messagesChanged();
-    } else if (std::get_if<RouterGreet>(&var)) {
-        qWarning() << "got greet";
-    } else {
-        qWarning() << "got trash";
+        conversation.messages.append(QVariantMap{
+            {"from", "remote"}, {"type", "file"}, {"path", "file://" + tmpFile.fileName()}, {"text", name}});
+        conversation.preview = name;
+        conversation.previewBold = false;
     }
+    publish();
 }

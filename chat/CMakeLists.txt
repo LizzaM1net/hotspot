@@ -16,6 +16,12 @@ qt_add_qml_module(hchat
         SOURCES hotspotchat.h hotspotchat.cpp
 )
 
+qt_add_resources(hchat "server_cert"
+    PREFIX "/hotspot"
+    BASE "${CMAKE_SOURCE_DIR}/certs"
+    FILES "${CMAKE_SOURCE_DIR}/certs/server-cert.pem"
+)
+
 # Qt for iOS sets MACOSX_BUNDLE_GUI_IDENTIFIER automatically since Qt 6.1.
 # If you are developing for iOS or macOS you should consider setting an
 # explicit, fixed bundle identifier manually though.
@@ -33,9 +39,12 @@ target_link_libraries(hchat
     hproto
 )
 
-target_compile_definitions(hchat PRIVATE
-    HOTSPOT_SERVER_CERT="${CMAKE_SOURCE_DIR}/certs/server-cert.pem"
-)
+if(ANDROID)
+    set_property(TARGET hchat PROPERTY QT_ANDROID_PERMISSIONS
+        android.permission.INTERNET
+        android.permission.ACCESS_NETWORK_STATE
+    )
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS hchat
