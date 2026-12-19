@@ -16,7 +16,7 @@ struct RouterRedirectAnswer {
     std::string peerHash;
 };
 
-// Newline-separated SHA-256 hashes of the peers connected right now.
+// Newline-separated "hash device" lines for the peers connected right now.
 // Addresses are not included.
 struct LobbyPeerList {
     std::string hashes;
@@ -35,6 +35,11 @@ struct LobbyConnectAccept {
 };
 
 struct LobbyHeartbeat {};
+
+// laptop, desktop, or phone.
+struct LobbyDevice {
+    std::string kind;
+};
 
 struct RouterGreet {};
 

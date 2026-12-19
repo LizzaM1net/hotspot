@@ -55,6 +55,7 @@ private:
 
     struct Conversation {
         QString hash;
+        QString device;
         QString preview;
         bool previewBold = false;
         bool incoming = false;
@@ -85,10 +86,12 @@ private:
     std::shared_ptr<HDtlsChannel> m_relay;
     HSocketAddress m_relayPeer;
     std::string m_selfHash;
+    QString m_selfDevice;
     std::map<QString, Conversation> m_conversations;
     std::map<HSocketAddress, QString> m_addressToHash;
     QString m_activeHash;
     bool m_outboundAccept = false;
+    bool m_deviceAnnounced = false;
 
 signals:
     void peersChanged();

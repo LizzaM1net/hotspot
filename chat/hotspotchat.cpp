@@ -16,6 +16,14 @@
 #include <QDateTime>
 #include <QHostAddress>
 #include <QTimer>
+#include <QDir>
+#include <QSysInfo>
+
+#if defined(Q_OS_MACOS)
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/ps/IOPowerSources.h>
+#include <IOKit/ps/IOPSKeys.h>
+#endif
 
 #include <cstring>
 #include <set>
@@ -42,6 +50,40 @@ std::string sha256Hex(const unsigned char *data, int size)
         out[static_cast<size_t>(i) * 2 + 1] = hex[digest[i] & 0x0f];
     }
     return out;
+}
+
+QString detectDeviceKind()
+{
+#if defined(Q_OS_ANDROID)
+    return QStringLiteral("phone");
+#elif defined(Q_OS_MACOS)
+    bool laptop = false;
+    CFTypeRef blob = IOPSCopyPowerSourcesInfo();
+    CFArrayRef sources = blob ? IOPSCopyPowerSourcesList(blob) : nullptr;
+    if (sources) {
+        for (CFIndex i = 0; i < CFArrayGetCount(sources); ++i) {
+            CFDictionaryRef info = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(sources, i));
+            if (!info)
+                continue;
+            CFStringRef type = static_cast<CFStringRef>(CFDictionaryGetValue(info, CFSTR(kIOPSTypeKey)));
+            if (type && CFStringCompare(type, CFSTR(kIOPSInternalBatteryType), 0) == kCFCompareEqualTo)
+                laptop = true;
+        }
+        CFRelease(sources);
+    }
+    if (blob)
+        CFRelease(blob);
+    return laptop ? QStringLiteral("laptop") : QStringLiteral("desktop");
+#else
+    QDir supplies(QStringLiteral("/sys/class/power_supply"));
+    const QStringList names = supplies.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &name : names) {
+        QFile type(supplies.filePath(name) + QStringLiteral("/type"));
+        if (type.open(QIODevice::ReadOnly) && type.readAll().trimmed() == "Battery")
+            return QStringLiteral("laptop");
+    }
+    return QStringLiteral("desktop");
+#endif
 }
 
 void writeTo(HDtlsChannel *channel, const auto &message)
@@ -83,6 +125,8 @@ HotspotChat::HotspotChat(QObject *parent)
     }
     if (!installEphemeralCert())
         hLog() << "Ephemeral certificate generation failed";
+    m_selfDevice = detectDeviceKind();
+    hLog() << "Device" << m_selfDevice.toStdString();
 
     auto *notifier = new QSocketNotifier(m_server.sockfd(), QSocketNotifier::Read, this);
     connect(notifier, &QSocketNotifier::activated,
@@ -94,8 +138,10 @@ HotspotChat::HotspotChat(QObject *parent)
 
     auto *heartbeat = new QTimer(this);
     connect(heartbeat, &QTimer::timeout, this, [this]() {
-        if (m_relay && m_relay->established())
+        if (m_relay && m_relay->established()) {
             writeTo(m_relay.get(), LobbyHeartbeat{});
+            writeTo(m_relay.get(), LobbyDevice{m_selfDevice.toStdString()});
+        }
     });
     heartbeat->start(1000);
 }
@@ -167,16 +213,28 @@ void HotspotChat::connectRelay()
 QVariantList HotspotChat::peers() const
 {
     QVariantList list;
+    // The current device stays first and is not a chat target.
+    list.append(QVariantMap{
+        {"hash", QString::fromStdString(m_selfHash)},
+        {"device", m_selfDevice},
+        {"preview", ""},
+        {"previewBold", false},
+        {"incoming", false},
+        {"connected", false},
+        {"self", true},
+    });
     for (const auto &entry : m_conversations) {
         const Conversation &conversation = entry.second;
         if (!conversation.listed && !conversation.connected)
             continue;
         list.append(QVariantMap{
             {"hash", conversation.hash},
+            {"device", conversation.device.isEmpty() ? QStringLiteral("desktop") : conversation.device},
             {"preview", conversation.preview},
             {"previewBold", conversation.previewBold},
             {"incoming", conversation.incoming},
             {"connected", conversation.connected},
+            {"self", false},
         });
     }
     return list;
@@ -238,7 +296,7 @@ void HotspotChat::publish()
 
 void HotspotChat::openPeer(const QString &hash)
 {
-    if (!m_conversations.contains(hash))
+    if (hash == QString::fromStdString(m_selfHash) || !m_conversations.contains(hash))
         return;
     m_activeHash = hash;
     publish();
@@ -351,8 +409,13 @@ void HotspotChat::onUdp(HUdpChannel *udp)
             }
             if (n == -2)
                 return;
-            if (toRelay)
+            if (toRelay) {
+                if (!m_deviceAnnounced && dtls->established()) {
+                    m_deviceAnnounced = true;
+                    writeTo(dtls.get(), LobbyDevice{m_selfDevice.toStdString()});
+                }
                 handleRelay(n);
+            }
             else if (auto hash = m_addressToHash.find(peer); hash != m_addressToHash.end())
                 handlePeer(hash->second, n);
             if (n <= 0)
@@ -393,14 +456,18 @@ void HotspotChat::handleRelay(ssize_t n)
     if (auto *list = std::get_if<LobbyPeerList>(&message)) {
         std::set<QString> present;
         std::stringstream lines(list->hashes);
-        std::string hash;
-        while (std::getline(lines, hash)) {
-            if (hash.empty())
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (line.empty())
                 continue;
+            const auto split = line.find(' ');
+            std::string hash = split == std::string::npos ? line : line.substr(0, split);
+            std::string device = split == std::string::npos ? "desktop" : line.substr(split + 1);
             QString key = QString::fromStdString(hash);
             present.insert(key);
             Conversation &conversation = m_conversations[key];
             conversation.hash = key;
+            conversation.device = QString::fromStdString(device);
             conversation.listed = true;
         }
         for (auto entry = m_conversations.begin(); entry != m_conversations.end();) {

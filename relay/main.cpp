@@ -37,6 +37,7 @@ void sendVariant(HDtlsChannel *channel, const auto &message)
 struct Session {
     std::shared_ptr<HDtlsChannel> channel;
     std::string keyHash;
+    std::string device;
     std::string requestedPeer;
     bool ready = false;
     std::chrono::steady_clock::time_point seen = std::chrono::steady_clock::now();
@@ -74,6 +75,8 @@ void broadcastPeerLists(std::map<HSocketAddress, Session> &sessions)
             if (!hashes.empty())
                 hashes.push_back('\n');
             hashes += peer.second.keyHash;
+            hashes.push_back(' ');
+            hashes += peer.second.device.empty() ? "desktop" : peer.second.device;
         }
         sendVariant(recipient.second.channel.get(), LobbyPeerList{hashes});
     }
@@ -163,10 +166,18 @@ int main() {
                 }
 
                 auto &session = it->second;
-                std::variant<std::monostate, LobbyConnectRequest, LobbyConnectAccept, LobbyHeartbeat> var =
+                std::variant<std::monostate, LobbyConnectRequest, LobbyConnectAccept, LobbyHeartbeat, LobbyDevice> var =
                     hproto_read<decltype(var)>(session.buffer);
                 if (std::holds_alternative<LobbyHeartbeat>(var))
                     continue;
+
+                if (auto *announced = std::get_if<LobbyDevice>(&var)) {
+                    if (!announced->kind.empty() && session.device != announced->kind) {
+                        session.device = announced->kind;
+                        broadcastPeerLists(sessions);
+                    }
+                    continue;
+                }
 
                 if (auto *request = std::get_if<LobbyConnectRequest>(&var)) {
                     Session *target = sessionByHash(sessions, request->peerHash);
