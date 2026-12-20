@@ -40,6 +40,8 @@ add_library(hproto
     hproto_router.h
     hproto_reflection.h
     hchannel.h
+    hsocket.h
+    hsocket.cpp
     hudpchannel.h
     hudpchannel.cpp
     dtlschannel.h
@@ -47,6 +49,9 @@ add_library(hproto
 )
 
 target_link_libraries(hproto PUBLIC wolfssl::wolfssl)
+if(WIN32)
+    target_link_libraries(hproto PUBLIC ws2_32)
+endif()
 
 target_include_directories(hproto
     PUBLIC .

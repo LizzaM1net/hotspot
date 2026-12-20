@@ -1,6 +1,7 @@
 #pragma once
 
-#include <netinet/in.h>
+#include "hsocket.h"
+
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -42,14 +43,14 @@ private:
 
 class HUdpServer {
 public:
-    HUdpServer(in_addr_t addr, uint16_t port,
+    HUdpServer(uint32_t addr, uint16_t port,
                std::function<void(HUdpChannel *)> newHandler);
     ~HUdpServer();
 
     bool isValid();
     HSocketAddress address();
     bool processDatagram();
-    int sockfd();
+    HSocket sockfd();
 
     std::shared_ptr<HUdpChannel> channelToAddress(HSocketAddress address);
     void closeChannel(HUdpChannel *channel);
@@ -61,7 +62,8 @@ public:
 private:
 
     bool m_valid = false;
-    int m_sockfd = 0;
+    bool m_socketsReady = false;
+    HSocket m_sockfd = kInvalidSocket;
     bool m_pending = false;
     HSocketAddress m_pendingPeer;
 

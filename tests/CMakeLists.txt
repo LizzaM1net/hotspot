@@ -1,6 +1,16 @@
 set(CACHE{CMAKE_CTEST_ARGUMENTS} VALUE "--output-on-failure")
 
-find_package(Catch2 3 REQUIRED)
+find_package(Catch2 3 QUIET)
+if(NOT TARGET Catch2::Catch2WithMain)
+    include(FetchContent)
+    FetchContent_Declare(
+        Catch2
+        URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.8.1.tar.gz
+        URL_HASH SHA256=18b3f70ac80fccc340d8c6ff0f339b2ae64944782f8d2fca2bd705cf47cadb79
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(Catch2)
+endif()
 
 add_executable(test_hproto test_hproto.cpp)
 target_link_libraries(test_hproto PRIVATE hproto Catch2::Catch2WithMain)
