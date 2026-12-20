@@ -56,6 +56,8 @@ QString detectDeviceKind()
 {
 #if defined(Q_OS_ANDROID)
     return QStringLiteral("phone");
+#elif defined(Q_OS_WIN)
+    return QStringLiteral("desktop");
 #elif defined(Q_OS_MACOS)
     bool laptop = false;
     CFTypeRef blob = IOPSCopyPowerSourcesInfo();
@@ -128,7 +130,7 @@ HotspotChat::HotspotChat(QObject *parent)
     m_selfDevice = detectDeviceKind();
     hLog() << "Device" << m_selfDevice.toStdString();
 
-    auto *notifier = new QSocketNotifier(m_server.sockfd(), QSocketNotifier::Read, this);
+    auto *notifier = new QSocketNotifier(static_cast<qintptr>(m_server.sockfd()), QSocketNotifier::Read, this);
     connect(notifier, &QSocketNotifier::activated,
         this, [this](){
             m_server.processDatagram();

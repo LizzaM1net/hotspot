@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -9,9 +10,7 @@
 #include "hproto_reflection.h"
 #include "hlog.h"
 
-#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-#error "Big-endian not supported"
-#endif
+static_assert(std::endian::native == std::endian::little, "Big-endian not supported");
 
 typedef uint64_t h_size_t;
 typedef uint64_t h_offset_t;
