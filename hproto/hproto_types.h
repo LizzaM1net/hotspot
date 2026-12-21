@@ -1,8 +1,7 @@
 #pragma once
 
 #include "hproto.h"
-
-#include <netinet/in.h>
+#include "hsocket.h"
 
 class HSocketAddress {
 public:
@@ -25,11 +24,11 @@ public:
     void setPort(uint16_t port) { m_port = port; }
 
     sockaddr_in sockaddr() const {
-        return sockaddr_in {
-            .sin_family = AF_INET,
-            .sin_port   = htons(m_port),
-            .sin_addr   = { htonl(m_ip) },
-        };
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(m_port);
+        address.sin_addr.s_addr = htonl(m_ip);
+        return address;
     }
 
     auto operator<=>(const HSocketAddress& other) const {

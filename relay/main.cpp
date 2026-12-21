@@ -1,10 +1,4 @@
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-
-#include <wolfssl/options.h>
-#include <wolfssl/ssl.h>
+#include "hsocket.h"
 
 #include "dtlschannel.h"
 #include "hlog.h"
@@ -12,6 +6,9 @@
 #include "hproto_router.h"
 #include "hproto_types.h"
 #include "hudpchannel.h"
+
+#include <wolfssl/options.h>
+#include <wolfssl/ssl.h>
 
 #include <chrono>
 #include <map>
@@ -209,8 +206,7 @@ int main() {
     if (!server.isValid())
         return 1;
 
-    timeval timeout { 1, 0 };
-    setsockopt(server.sockfd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    hsocket_set_recv_timeout(server.sockfd(), 1000);
 
     while (true) {
         if (!server.processDatagram())
