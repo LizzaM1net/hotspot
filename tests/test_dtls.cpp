@@ -5,8 +5,7 @@
 
 #include <dtlschannel.h>
 #include <hudpchannel.h>
-
-#include <poll.h>
+#include <hsocket.h>
 
 #include <memory>
 #include <string>
@@ -15,9 +14,8 @@ namespace {
 
 constexpr uint32_t kLocalhost = 0x7f000001;
 
-bool waitReadable(int fd, int timeoutMs) {
-    pollfd pfd { fd, POLLIN, 0 };
-    return poll(&pfd, 1, timeoutMs) > 0 && (pfd.revents & POLLIN);
+bool waitReadable(HSocket fd, int timeoutMs) {
+    return hsocket_wait_readable(fd, timeoutMs);
 }
 
 void pump(HUdpServer &a, HUdpServer &b, int rounds) {
