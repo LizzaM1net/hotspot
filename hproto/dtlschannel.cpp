@@ -153,6 +153,20 @@ void HDtlsChannel::connect()
         notifyReadable();
 }
 
+void HDtlsChannel::retryHandshake()
+{
+    if (!m_ssl || (m_state != State::Connecting && m_state != State::Accepting))
+        return;
+
+#if defined(WOLFSSL_DTLS13) && !defined(WOLFSSL_LEANPSK)
+    if (wolfSSL_dtls13_pending_work(m_ssl))
+        wolfSSL_dtls13_do_scheduled_work(m_ssl);
+#endif
+    wolfSSL_dtls_got_timeout(m_ssl);
+    if (handshake() && m_state == State::Established)
+        notifyReadable();
+}
+
 void HDtlsChannel::onReadable(std::function<void()> handler)
 {
     m_onReadable = std::move(handler);
