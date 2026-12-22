@@ -26,6 +26,7 @@ public:
 
     void accept();
     void connect();
+    void retryHandshake();
     void setVerifyPeer(bool verify);
     void acceptAnyPeerCertificate();
     bool established() const;
