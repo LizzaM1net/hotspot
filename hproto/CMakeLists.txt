@@ -46,6 +46,10 @@ add_library(hproto
     hudpchannel.cpp
     dtlschannel.h
     dtlschannel.cpp
+    htcpchannel.h
+    htcpchannel.cpp
+    htlschannel.h
+    htlschannel.cpp
 )
 
 target_link_libraries(hproto PUBLIC wolfssl::wolfssl)

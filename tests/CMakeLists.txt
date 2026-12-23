@@ -41,3 +41,12 @@ target_compile_definitions(test_dtls PRIVATE
 )
 add_test(NAME dtls COMMAND test_dtls)
 set_tests_properties(dtls PROPERTIES TIMEOUT 15)
+
+add_executable(test_htls test_htls.cpp)
+target_link_libraries(test_htls PRIVATE hproto Catch2::Catch2WithMain)
+target_compile_definitions(test_htls PRIVATE
+    HOTSPOT_SERVER_CERT="${CMAKE_SOURCE_DIR}/certs/server-cert.pem"
+    HOTSPOT_SERVER_KEY="${CMAKE_SOURCE_DIR}/certs/server-key.pem"
+)
+add_test(NAME htls COMMAND test_htls)
+set_tests_properties(htls PROPERTIES TIMEOUT 15)
