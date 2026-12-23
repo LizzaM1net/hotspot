@@ -75,7 +75,7 @@ void broadcastPeerLists(std::map<HSocketAddress, Session> &sessions)
             hashes.push_back(' ');
             hashes += peer.second.device.empty() ? "desktop" : peer.second.device;
         }
-        sendVariant(recipient.second.channel.get(), LobbyPeerList{hashes});
+        sendVariant(recipient.second.channel.get(), RelayPeerList{hashes});
     }
 }
 

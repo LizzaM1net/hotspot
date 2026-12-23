@@ -452,10 +452,10 @@ void HotspotChat::handleRelay(ssize_t n)
         return;
     }
 
-    using RelayMessage = std::variant<std::monostate, LobbyPeerList, LobbyConnectOffer, RouterRedirectAnswer>;
+    using RelayMessage = std::variant<std::monostate, RelayPeerList, LobbyConnectOffer, RouterRedirectAnswer>;
     RelayMessage message = hproto_read<RelayMessage>(it->second.buffer);
 
-    if (auto *list = std::get_if<LobbyPeerList>(&message)) {
+    if (auto *list = std::get_if<RelayPeerList>(&message)) {
         std::set<QString> present;
         std::stringstream lines(list->hashes);
         std::string line;

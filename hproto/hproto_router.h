@@ -17,8 +17,8 @@ struct RouterRedirectAnswer {
 };
 
 // Newline-separated "hash device" lines for the peers connected right now.
-// Addresses are not included.
-struct LobbyPeerList {
+// Addresses are not included. Relay-only: consumed by the chat module.
+struct RelayPeerList {
     std::string hashes;
 };
 
