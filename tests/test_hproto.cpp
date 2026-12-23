@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <hproto.h>
 #include <hlog.h>
+#include <vector>
 
 struct SimpleStruct {
     int32_t a, b, c;
@@ -172,4 +173,179 @@ TEST_CASE("hproto_write deserializes NestedStruct correctly", "[hproto]") {
     REQUIRE(nested.a.a == 3);
     REQUIRE(nested.a.b == 2);
     REQUIRE(nested.a.c == 1);
+}
+
+struct VectorStruct {
+    int32_t tag;
+    std::vector<int32_t> nums;
+};
+
+TEST_CASE("hproto_write serializes std::vector<int32_t> correctly", "[hproto]") {
+    hLog() << "Testing std::vector<int32_t> serialize";
+    std::vector<int32_t> nums{1, 2, 3};
+    const unsigned char numsExpected[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00,
+    };
+    char numsReal[hproto_size(nums)];
+    hproto_write(nums, numsReal);
+    REQUIRE(sizeof(numsReal) == sizeof(numsExpected));
+    REQUIRE(memcmp(numsReal, numsExpected, sizeof(numsReal)) == 0);
+}
+
+TEST_CASE("hproto_read deserializes std::vector<int32_t> correctly", "[hproto]") {
+    hLog() << "Testing std::vector<int32_t> deserialize";
+    const unsigned char numsData[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00,
+    };
+
+    std::vector<int32_t> nums = hproto_read<std::vector<int32_t>>((char*)numsData);
+    REQUIRE(hproto_size(nums) == sizeof(numsData));
+    REQUIRE(nums.size() == 3);
+    REQUIRE(nums[0] == 1);
+    REQUIRE(nums[1] == 2);
+    REQUIRE(nums[2] == 3);
+}
+
+TEST_CASE("hproto_write serializes empty std::vector correctly", "[hproto]") {
+    hLog() << "Testing empty std::vector serialize";
+    std::vector<int32_t> empty;
+    const unsigned char emptyExpected[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    char emptyReal[hproto_size(empty)];
+    hproto_write(empty, emptyReal);
+    REQUIRE(sizeof(emptyReal) == sizeof(emptyExpected));
+    REQUIRE(memcmp(emptyReal, emptyExpected, sizeof(emptyReal)) == 0);
+}
+
+TEST_CASE("hproto_read deserializes empty std::vector correctly", "[hproto]") {
+    hLog() << "Testing empty std::vector deserialize";
+    const unsigned char emptyData[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    std::vector<int32_t> empty = hproto_read<std::vector<int32_t>>((char*)emptyData);
+    REQUIRE(hproto_size(empty) == sizeof(emptyData));
+    REQUIRE(empty.empty());
+}
+
+TEST_CASE("hproto_write serializes std::vector<SimpleStruct> correctly", "[hproto]") {
+    hLog() << "Testing std::vector<SimpleStruct> serialize";
+    std::vector<SimpleStruct> structs{{1, 2, 3}, {4, 5, 6}};
+    const unsigned char structsExpected[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    };
+    char structsReal[hproto_size(structs)];
+    hproto_write(structs, structsReal);
+    REQUIRE(sizeof(structsReal) == sizeof(structsExpected));
+    REQUIRE(memcmp(structsReal, structsExpected, sizeof(structsReal)) == 0);
+}
+
+TEST_CASE("hproto_read deserializes std::vector<SimpleStruct> correctly", "[hproto]") {
+    hLog() << "Testing std::vector<SimpleStruct> deserialize";
+    const unsigned char structsData[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    };
+
+    std::vector<SimpleStruct> structs = hproto_read<std::vector<SimpleStruct>>((char*)structsData);
+    REQUIRE(hproto_size(structs) == sizeof(structsData));
+    REQUIRE(structs.size() == 2);
+    REQUIRE(structs[0].a == 1);
+    REQUIRE(structs[0].b == 2);
+    REQUIRE(structs[0].c == 3);
+    REQUIRE(structs[1].a == 4);
+    REQUIRE(structs[1].b == 5);
+    REQUIRE(structs[1].c == 6);
+}
+
+TEST_CASE("hproto_write serializes nested std::vector correctly", "[hproto]") {
+    hLog() << "Testing nested std::vector serialize";
+    std::vector<std::vector<int32_t>> nested{{1, 2}, {3}};
+    const unsigned char nestedExpected[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00,
+    };
+    char nestedReal[hproto_size(nested)];
+    hproto_write(nested, nestedReal);
+    REQUIRE(sizeof(nestedReal) == sizeof(nestedExpected));
+    REQUIRE(memcmp(nestedReal, nestedExpected, sizeof(nestedReal)) == 0);
+}
+
+TEST_CASE("hproto_read deserializes nested std::vector correctly", "[hproto]") {
+    hLog() << "Testing nested std::vector deserialize";
+    const unsigned char nestedData[] = {
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00,
+    };
+
+    std::vector<std::vector<int32_t>> nested = hproto_read<std::vector<std::vector<int32_t>>>((char*)nestedData);
+    REQUIRE(hproto_size(nested) == sizeof(nestedData));
+    REQUIRE(nested.size() == 2);
+    REQUIRE(nested[0].size() == 2);
+    REQUIRE(nested[0][0] == 1);
+    REQUIRE(nested[0][1] == 2);
+    REQUIRE(nested[1].size() == 1);
+    REQUIRE(nested[1][0] == 3);
+}
+
+TEST_CASE("hproto_write serializes struct with std::vector field correctly", "[hproto]") {
+    hLog() << "Testing VectorStruct serialize";
+    VectorStruct vectorObj{7, {13, 42}};
+    const unsigned char vectorExpected[] = {
+        0x07, 0x00, 0x00, 0x00,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x0D, 0x00, 0x00, 0x00,
+        0x2A, 0x00, 0x00, 0x00,
+    };
+    char vectorReal[hproto_size(vectorObj)];
+    hproto_write(vectorObj, vectorReal);
+    REQUIRE(sizeof(vectorReal) == sizeof(vectorExpected));
+    REQUIRE(memcmp(vectorReal, vectorExpected, sizeof(vectorReal)) == 0);
+}
+
+TEST_CASE("hproto_read deserializes struct with std::vector field correctly", "[hproto]") {
+    hLog() << "Testing VectorStruct deserialize";
+    const unsigned char vectorData[] = {
+        0x07, 0x00, 0x00, 0x00,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x0D, 0x00, 0x00, 0x00,
+        0x2A, 0x00, 0x00, 0x00,
+    };
+
+    VectorStruct vectorObj = hproto_read<VectorStruct>((char*)vectorData);
+    REQUIRE(hproto_size(vectorObj) == sizeof(vectorData));
+    REQUIRE(vectorObj.tag == 7);
+    REQUIRE(vectorObj.nums.size() == 2);
+    REQUIRE(vectorObj.nums[0] == 13);
+    REQUIRE(vectorObj.nums[1] == 42);
 }
