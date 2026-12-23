@@ -6,6 +6,7 @@
 #include <cstring>
 #include <type_traits>
 #include <variant>
+#include <vector>
 
 #include "hproto_reflection.h"
 #include "hlog.h"
@@ -154,6 +155,47 @@ struct hproto_traits<std::variant<Ts...>> {
         (hproto_try_variant_type<Ts, Ts...>(&dyn_data, id, var, data_start) || ...);
 
         return var;
+    }
+};
+
+// std::vector
+
+template<typename T>
+struct hproto_traits<std::vector<T>> {
+    static constexpr size_t size() {
+        return sizeof(h_offset_t) + sizeof(h_size_t);
+    }
+
+    static size_t dyn_size(const std::vector<T> &vec) {
+        size_t size = hproto_traits<T>::size() * vec.size();
+        for (const T &o : vec)
+            size += hproto_traits<T>::dyn_size(o);
+
+        return size;
+    }
+
+    static void write_impl(const std::vector<T> &vec, char **data, const char *data_start, char **dyn_data) {
+        char *items_static = *dyn_data;
+        h_offset_t offset = items_static - data_start;
+
+        *dyn_data += hproto_traits<T>::size() * vec.size();
+        for (const T &o : vec)
+            hproto_traits<T>::write_impl(o, &items_static, data_start, dyn_data);
+
+        hproto_traits<h_offset_t>::write_impl(offset, data, data_start, dyn_data);
+        hproto_traits<h_size_t>::write_impl(vec.size(), data, data_start, dyn_data);
+    }
+
+    static std::vector<T> read_impl(const char **data, const char *data_start) {
+        h_offset_t offset = hproto_traits<h_offset_t>::read_impl(data, data_start);
+        h_size_t n = hproto_traits<h_size_t>::read_impl(data, data_start);
+        std::vector<T> vec(n);
+
+        const char *items_static = data_start + offset;
+        for (T &o : vec)
+            o = hproto_traits<T>::read_impl(&items_static, data_start);
+
+        return vec;
     }
 };
 
